@@ -21,9 +21,9 @@ this package's own surface: a backend contract repoint is always a major.
 
 ## 2.7.3
 
-Tracks `fa-auth-m8` `2.2.5` and clears the dependency advisories. A patch:
-the supported backend contract stays `fa-auth-m8@2.0` (range
-`>=2.0.0 <3.0.0`), and no peer or dependency range changes.
+Tracks `fa-auth-m8` `2.2.5` and `@mano8/astro-ui-m8` `1.5.4`, and clears the
+dependency advisories. A patch: the supported backend contract stays
+`fa-auth-m8@2.0` (range `>=2.0.0 <3.0.0`), and no peer range changes.
 
 ### Changed
 
@@ -34,6 +34,9 @@ the supported backend contract stays `fa-auth-m8@2.0` (range
   the `fa-auth-m8@2.0` contract and its `/meta` range are unchanged, so the
   MIN, MAX and contract constants stay. 2.2.5 was published and read back
   from Docker Hub on 2026-12-06 (`/meta` version `2.2.5`, contract `2.0`).
+- **`@mano8/astro-ui-m8` dependency `^1.5.3` → `^1.5.4`**, the published
+  release that clears its own advisories and moves to the Node 26 baseline
+  (npm `latest` `1.5.4`, read back 2026-12-06). No block or export changes.
 
 ### Security
 
