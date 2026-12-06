@@ -19,6 +19,23 @@ this package's own surface: a backend contract repoint is always a major.
   with `npm_execpath` removed. Neither file is in the published tarball, so
   no release is owed. Byte-identical across the fleet's npm repositories.
 
+## 2.7.4
+
+Tracks `fa-auth-m8` `2.3.0`. A patch: the supported backend contract stays
+`fa-auth-m8@2.0` (range `>=2.0.0 <3.0.0`), and no peer range changes.
+
+### Changed
+
+- **Tested service version `2.2.5` → `2.3.0`**
+  (`FA_AUTH_M8_TESTED_SERVICE_VERSION`, `package.json`
+  `testedServiceVersion`, README). `fa-auth-m8` 2.3.0 moves to
+  `auth-sdk-m8` 3.3.0 and lets a private-API consumer hold two secrets
+  during a rotation; that is server configuration only, with no route or
+  payload change. Its `CONTRACT_VERSION` stays `2.0` and its
+  `CONTRACT_RANGE` `>=2.0.0 <3.0.0`, so the MIN, MAX and contract
+  constants stay. 2.3.0 was published and read back from Docker Hub on
+  2026-12-06 (`__version__` `2.3.0`).
+
 ## 2.7.3
 
 Tracks `fa-auth-m8` `2.2.5` and `@mano8/astro-ui-m8` `1.5.4`, and clears the
