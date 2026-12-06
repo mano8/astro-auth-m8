@@ -19,6 +19,51 @@ this package's own surface: a backend contract repoint is always a major.
   with `npm_execpath` removed. Neither file is in the published tarball, so
   no release is owed. Byte-identical across the fleet's npm repositories.
 
+## 2.7.3
+
+Tracks `fa-auth-m8` `2.2.5` and `@mano8/astro-ui-m8` `1.5.4`, and clears the
+dependency advisories. A patch: the supported backend contract stays
+`fa-auth-m8@2.0` (range `>=2.0.0 <3.0.0`), and no peer range changes.
+
+### Changed
+
+- **Tested service version `2.2.3` → `2.2.5`**
+  (`FA_AUTH_M8_TESTED_SERVICE_VERSION`, `package.json`
+  `testedServiceVersion`, README). `fa-auth-m8` 2.2.4 and 2.2.5 change
+  dependencies only (`auth-sdk-m8` 3.2.2 / 3.2.3, lock CVE fixes, `redis` 8);
+  the `fa-auth-m8@2.0` contract and its `/meta` range are unchanged, so the
+  MIN, MAX and contract constants stay. 2.2.5 was published and read back
+  from Docker Hub on 2026-12-06 (`/meta` version `2.2.5`, contract `2.0`).
+- **`@mano8/astro-ui-m8` dependency `^1.5.3` → `^1.5.4`**, the published
+  release that clears its own advisories and moves to the Node 26 baseline
+  (npm `latest` `1.5.4`, read back 2026-12-06). No block or export changes.
+
+### Security
+
+- **`npm audit` clean.** The lock carried 19 advisories (1 critical, 6 high),
+  so `npm audit --audit-level=high` failed. `npm audit fix` (no `--force`)
+  moves them inside the existing ranges, lock only: among others `astro`
+  7.4.14, `vite` 8.4.1, `undici` 8.14.1, `source-map-js` 1.3.0, `vitest`
+  4.1.12 with `@vitest/coverage-v8` 4.1.12 (the pair pin each other
+  exactly), `zod` 4.6.7, `sharp` 0.35.6, `cross-spawn` 7.1.2. This includes
+  and supersedes Dependabot #36, #37, #38 and #39.
+
+### CI
+
+- **Node 26.14.0 (Active LTS) is the baseline.** `astro` 7.4.6 and later
+  (the advisory fix) require Node `>=22.23.4`, and the lock's `jsdom` 30 and
+  `undici` 8 already declared engines above the old `22.13.0`. The Quality,
+  Security and coverage jobs and the npm publish run on 26.14.0; the test
+  matrix is `22.23.4` (Astro's floor), `24.x` and `26.14.0`, so consumers on
+  older supported Node lines stay covered.
+- **jsdom tests on Node 25+.** Node 25+ defines a global `localStorage` /
+  `sessionStorage` whose getters return `undefined` without
+  `--localstorage-file`, and vitest's jsdom environment does not replace
+  names that already exist, so every `tests/react.test.tsx` case failed on
+  Node 26 (on `main` too). `tests/setup/web-storage.ts` points both names at
+  the jsdom window's storage in jsdom files only. The runtime already guards
+  with `typeof localStorage === "undefined"`, so the package is unaffected.
+
 ## 2.7.2
 
 Admits `@astrojs/react` 7 and Starlight 0.42 as peers, tracks the published

@@ -1,6 +1,6 @@
 {
   "name": "@mano8/astro-auth-m8",
-  "version": "2.7.2",
+  "version": "2.7.3",
   "description": "Astro integration and headless client for fa-auth-m8.",
   "type": "module",
   "license": "MIT",
@@ -70,7 +70,7 @@
     "test:unit": "vitest run"
   },
   "dependencies": {
-    "@mano8/astro-ui-m8": "^1.5.3"
+    "@mano8/astro-ui-m8": "^1.5.4"
   },
   "peerDependencies": {
     "@astrojs/react": "^6.0.1 || ^7.0.0",
@@ -109,7 +109,7 @@
   },
   "faAuthM8": {
     "contract": "fa-auth-m8@2.0",
-    "testedServiceVersion": "2.2.3",
+    "testedServiceVersion": "2.2.5",
     "serviceVersionRange": ">=2.0.0 <3.0.0"
   }
 }
