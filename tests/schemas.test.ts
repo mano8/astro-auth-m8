@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ApiKeyAdminPublicSchema, ApiKeyCreatedSchema, ApiKeyCreateSchema, ApiKeyPublicSchema, ApiKeysAdminPublicSchema, ClientSessionPublicSchema, PrivilegedActionAuditPublicSchema, PrivilegedActionAuditsPublicSchema, PurgeRequestSchema, PurgeResponseSchema, RetentionWindowSchema, UserAuthorizationUpdateSchema, UserCreateSchema, UserUpdateMeSchema, UserUpdateSchema } from "../src/runtime/schemas.js";
+import { z } from "zod";
+import { ApiKeyAdminPublicSchema, ApiKeyCreatedSchema, ApiKeyCreateSchema, ApiKeyPublicSchema, ApiKeysAdminPublicSchema, ClientSessionPublicSchema, PrivilegedActionAuditPublicSchema, PrivilegedActionAuditsPublicSchema, PurgeRequestSchema, PurgeResponseSchema, RetentionWindowSchema, UserAuthorizationUpdateSchema, UserCreateSchema, UserUpdateMeSchema, UserUpdateSchema, GoogleExchangeResponseSchema, emptyStringAsNull } from "../src/runtime/schemas.js";
 
 describe("contract schemas", () => {
   it("keeps secret session fields out of the public session schema", () => {
@@ -173,5 +174,74 @@ describe("contract schemas", () => {
     expect(PrivilegedActionAuditPublicSchema.safeParse({ ...auditFixture, action: "read" }).success).toBe(false);
 
     expect(PrivilegedActionAuditsPublicSchema.safeParse({ data: [auditFixture], count: 1 }).success).toBe(true);
+  });
+});
+
+describe("GoogleExchangeResponseSchema (S1FA, N131)", () => {
+  const body = (user: Record<string, unknown>) => ({
+    version: 1,
+    auth_provider: "google",
+    access_token: "tok",
+    expires_at: 1700000000000,
+    user: { email: "user@example.com", ...user }
+  });
+  const parse = (user: Record<string, unknown>) => GoogleExchangeResponseSchema.safeParse(body(user));
+  const avatarUrl = "https://lh3.googleusercontent.com/a/abc=s96-c";
+
+  it("accepts a null avatar and name", () => {
+    const result = parse({ name: null, avatar: null });
+    expect(result.success).toBe(true);
+    expect(result.data?.user).toEqual({ email: "user@example.com", name: null, avatar: null });
+  });
+
+  it("reads an empty avatar and name, as fa-auth-m8 <= 2.4.0 sends them, as null", () => {
+    const result = parse({ name: "", avatar: "" });
+    expect(result.success).toBe(true);
+    expect(result.data?.user.avatar).toBeNull();
+    expect(result.data?.user.name).toBeNull();
+  });
+
+  it("reads a whitespace-only avatar and name as null", () => {
+    const result = parse({ name: "  ", avatar: " " });
+    expect(result.success).toBe(true);
+    expect(result.data?.user.avatar).toBeNull();
+    expect(result.data?.user.name).toBeNull();
+  });
+
+  it("accepts an absent avatar and name", () => {
+    const result = parse({});
+    expect(result.success).toBe(true);
+    expect(result.data?.user.avatar).toBeUndefined();
+    expect(result.data?.user.name).toBeUndefined();
+  });
+
+  it("accepts an https avatar and a name unchanged", () => {
+    const result = parse({ name: "Ada", avatar: avatarUrl });
+    expect(result.success).toBe(true);
+    expect(result.data?.user).toEqual({ email: "user@example.com", name: "Ada", avatar: avatarUrl });
+  });
+
+  it("still refuses a non-empty avatar that is not a URL", () => {
+    expect(parse({ avatar: "not-a-url" }).success).toBe(false);
+  });
+
+  it("refuses an avatar longer than 255 characters, like the user schemas", () => {
+    expect(parse({ avatar: `https://example.com/${"a".repeat(236)}` }).success).toBe(false);
+    expect(parse({ avatar: `https://example.com/${"a".repeat(235)}` }).success).toBe(true);
+  });
+
+  it("still requires a valid email", () => {
+    expect(GoogleExchangeResponseSchema.safeParse({ ...body({}), user: { email: "" } }).success).toBe(false);
+  });
+});
+
+describe("emptyStringAsNull", () => {
+  it("maps empty strings to null and leaves other values to the schema", () => {
+    const schema = emptyStringAsNull(z.string().url());
+    expect(schema.parse("")).toBeNull();
+    expect(schema.parse(null)).toBeNull();
+    expect(schema.parse("https://example.com/")).toBe("https://example.com/");
+    expect(schema.safeParse("nope").success).toBe(false);
+    expect(schema.safeParse(42).success).toBe(false);
   });
 });

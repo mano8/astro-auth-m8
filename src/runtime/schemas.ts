@@ -315,15 +315,33 @@ export const GoogleLoginUrlResponseSchema = z.object({
 }).strict();
 export type GoogleLoginUrlResponse = z.infer<typeof GoogleLoginUrlResponseSchema>;
 
+/**
+ * Accept `schema`'s values or `null`, reading an empty (or whitespace-only)
+ * string as `null` before `schema` validates.
+ *
+ * `fa-auth-m8` up to `2.4.0` sends `""` for an OAuth account's missing name
+ * or avatar, and `""` is not a URL: without this, the host refused every
+ * Google sign-in of an account without an avatar (N131). A non-empty value
+ * still has to pass `schema`, so a non-URL avatar is still refused. Every
+ * OAuth exchange schema uses this one helper for its optional profile fields.
+ * Add `.optional()` at the call site when the key may be absent.
+ */
+export function emptyStringAsNull<T extends z.ZodType>(schema: T) {
+  return z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+    schema.nullable()
+  );
+}
+
 export const GoogleExchangeResponseSchema = z.object({
   version: z.union([z.string(), z.number()]),
   auth_provider: z.string(),
   access_token: z.string(),
   expires_at: z.number(),
   user: z.object({
-    name: z.string().nullable().optional(),
+    name: emptyStringAsNull(z.string()).optional(),
     email: z.string().email(),
-    avatar: z.string().url().nullable().optional()
+    avatar: emptyStringAsNull(z.string().max(255).url()).optional()
   }).strict()
 }).strict();
 export type GoogleExchangeResponse = z.infer<typeof GoogleExchangeResponseSchema>;
