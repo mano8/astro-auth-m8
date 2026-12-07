@@ -1,18 +1,23 @@
 export const FA_AUTH_M8_CONTRACT_ID = "fa-auth-m8";
 export const FA_AUTH_M8_CONTRACT_VERSION = "2.0";
 export const FA_AUTH_M8_CONTRACT = `${FA_AUTH_M8_CONTRACT_ID}@${FA_AUTH_M8_CONTRACT_VERSION}` as const;
-// 2.3.0 is the fa-auth-m8 release this plugin currently targets. The MIN
+// 2.4.0 is the fa-auth-m8 release this plugin currently targets. The MIN
 // stays at 2.0.0: the `fa-auth-m8@2.0` API contract is unchanged by 2.1.0
 // (JWKS kid/key binding, audit J1-J4), 2.2.0 (auth-sdk-m8 3.2.0 floor),
 // 2.2.1 (init-keys.sh verifies the kid binding on rerun -- provisioning
 // only), 2.2.2 (Debian patch layer), 2.2.3 (UTC session clock and
 // timestamptz columns; list routes validate each row explicitly -- same
 // payloads), 2.2.4 (auth-sdk-m8 3.2.2, lock CVE fixes), 2.2.5
-// (auth-sdk-m8 3.2.3, redis 8 -- dependencies only) and 2.3.0 (auth-sdk-m8
+// (auth-sdk-m8 3.2.3, redis 8 -- dependencies only), 2.3.0 (auth-sdk-m8
 // 3.3.0; a private-API consumer may hold two secrets during a rotation --
-// server configuration only, no route or payload change), so raising the
-// floor would reject backends this plugin still speaks to.
-export const FA_AUTH_M8_TESTED_SERVICE_VERSION = "2.3.0";
+// server configuration only, no route or payload change) and 2.4.0 (the
+// account-security release: same routes and payload shapes, but an email
+// change through PATCH /profile/update/me/ now needs `current_password`,
+// which this release's headless `updateMe` cannot send -- the server refuses
+// it, failing closed; the next release adds it and raises this floor to
+// 2.4.0), so raising the floor here would reject backends this plugin still
+// speaks to.
+export const FA_AUTH_M8_TESTED_SERVICE_VERSION = "2.4.0";
 export const FA_AUTH_M8_MIN_SERVICE_VERSION = "2.0.0";
 export const FA_AUTH_M8_MAX_SERVICE_VERSION_EXCLUSIVE = "3.0.0";
 export const FA_AUTH_M8_SERVICE_VERSION_RANGE = `>=${FA_AUTH_M8_MIN_SERVICE_VERSION} <${FA_AUTH_M8_MAX_SERVICE_VERSION_EXCLUSIVE}`;

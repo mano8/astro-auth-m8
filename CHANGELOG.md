@@ -8,6 +8,42 @@ this package's own surface: a backend contract repoint is always a major.
 
 ## [Unreleased]
 
+## 2.7.5
+
+Tracks `fa-auth-m8` `2.4.0`, the account-security release. A patch: the
+supported backend contract stays `fa-auth-m8@2.0` (range `>=2.0.0 <3.0.0`),
+and no peer range changes. It is published so that the sibling plugins and
+`fa-ui-m8` can floor a plugin that tracks `2.4.0`; the release that adds
+`current_password` to the headless email change and raises the floor to
+`2.4.0` follows.
+
+### Changed
+
+- **Tested service version `2.3.0` → `2.4.0`**
+  (`FA_AUTH_M8_TESTED_SERVICE_VERSION`, `package.json`
+  `testedServiceVersion`, README, `REPOSITORY_CONTEXT.md`). `fa-auth-m8`
+  2.4.0 keeps `CONTRACT_VERSION` `2.0` and `CONTRACT_RANGE`
+  `>=2.0.0 <3.0.0`, so the MIN, MAX and contract constants stay. 2.4.0 was
+  published and read back from Docker Hub on 2026-12-07 (manifest
+  `sha256:13f7f109…`, `__version__` `2.4.0`).
+
+### Known limitation against `fa-auth-m8` 2.4.0
+
+- **The headless email change is refused.** From `2.4.0`, `PATCH
+  /profile/update/me/` needs `current_password` to change the email, and
+  `UserUpdateMeSchema` here is `.strict()` without it. The server answers with
+  a typed refusal and changes nothing (fail closed). Neither the starter UI
+  nor `fa-ui-m8` changes the email (both show it read-only), so only a
+  headless caller that changes the email is affected. The next release adds
+  the field.
+- A password change now revokes every session of the account, the caller's
+  included. The plugin shows that as an expired session, and the user signs
+  in again.
+- Password login, refresh, logout and the Google code exchange
+  (`POST /google-api/exchange/`, `credentials: "include"`) work unchanged.
+  Since `2.4.0` the exchange response sets the `refresh_token` cookie
+  (`HttpOnly`, `SameSite=Strict`), as the password login does.
+
 ### Fixed
 
 - **The dependency compatibility gate runs `npm ls` without a shell.**
