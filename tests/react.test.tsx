@@ -12,7 +12,7 @@ const dashboardApi = vi.hoisted(() => ({ getGlobalActivity: vi.fn(), getUserActi
 const securityApi = vi.hoisted(() => ({ getAuditLog: vi.fn(), purgeAuditLog: vi.fn(), purgeApiKeys: vi.fn() }));
 const sessionApi = vi.hoisted(() => ({ getCurrentSession: vi.fn(), listSessions: vi.fn(), revokeSession: vi.fn() }));
 const userApi = vi.hoisted(() => ({ createUser: vi.fn(), deleteUser: vi.fn(), getUser: vi.fn(), listUsers: vi.fn(), signupUser: vi.fn(), updateUser: vi.fn() }));
-const oauthApi = vi.hoisted(() => ({ createPkcePair: vi.fn(), getGoogleLoginUrl: vi.fn(), savePkceVerifier: vi.fn(), exchangeGoogleCode: vi.fn(), takePkceVerifier: vi.fn() }));
+const oauthApi = vi.hoisted(() => ({ createPkcePair: vi.fn(), getGoogleLoginUrl: vi.fn(), getOAuthLoginUrl: vi.fn(), savePkceVerifier: vi.fn(), exchangeGoogleCode: vi.fn(), takePkceVerifier: vi.fn() }));
 
 vi.mock("../src/runtime/api/auth.js", () => authApi);
 vi.mock("../src/runtime/api/profile.js", () => profileApi);
@@ -29,6 +29,7 @@ import { AccountView, CallbackView, LoginForm, LoginView, SignupView, StarterAcc
 import { useAdminApiKeys, useApiKeys } from "../src/runtime/hooks/useApiKeys.js";
 import { useDashboard } from "../src/runtime/hooks/useDashboard.js";
 import { useGoogleLogin } from "../src/runtime/hooks/useGoogleLogin.js";
+import { useOAuthLogin } from "../src/runtime/hooks/useOAuthLogin.js";
 import { useProfile } from "../src/runtime/hooks/useProfile.js";
 import { useAuditLog, useSecurityPurges } from "../src/runtime/hooks/useSecurity.js";
 import { useSessions } from "../src/runtime/hooks/useSessions.js";
@@ -805,6 +806,18 @@ describe("hooks", () => {
     await act(async () => { await hook!.start(); });
     expect(oauthApi.savePkceVerifier).toHaveBeenCalledWith("verifier");
     expect(window.location.assign).toHaveBeenCalledWith("https://accounts.test");
+    oauthApi.createPkcePair.mockRejectedValueOnce(new Error("oauth failed"));
+    await act(async () => { await expect(hook!.start()).rejects.toThrow("oauth failed"); });
+    view.unmount();
+  });
+
+  it("starts a sign-in with any enabled provider (C4)", async () => {
+    oauthApi.getOAuthLoginUrl.mockResolvedValue({ url: "https://idp.test/authorize" });
+    let hook: ReturnType<typeof useOAuthLogin>;
+    const view = render(<HookProbe hook={() => useOAuthLogin("github", "https://app.test/callback")} expose={(v) => { hook = v; }} />);
+    await act(async () => { await hook!.start(); });
+    expect(oauthApi.getOAuthLoginUrl).toHaveBeenCalledWith("github", { redirect_target: "https://app.test/callback", code_challenge: "challenge" });
+    expect(window.location.assign).toHaveBeenCalledWith("https://idp.test/authorize");
     oauthApi.createPkcePair.mockRejectedValueOnce(new Error("oauth failed"));
     await act(async () => { await expect(hook!.start()).rejects.toThrow("oauth failed"); });
     view.unmount();

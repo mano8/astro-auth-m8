@@ -221,4 +221,18 @@ describe("oauth helpers", () => {
     expect(requestMock.mock.calls.map(([arg]) => arg.path)).toEqual(["/google-api/login-url/", "/google-api/exchange/"]);
     vi.unstubAllGlobals();
   });
+
+  it("calls the provider-neutral endpoints (C4)", async () => {
+    await oauth.getOAuthLoginUrl("github", { redirect_target: "https://app.test/callback", code_challenge: "c".repeat(43) });
+    await oauth.exchangeOAuthCode({ code: "code", code_verifier: "v".repeat(43) });
+    expect(requestMock.mock.calls.map(([arg]) => [arg.method, arg.path])).toEqual([
+      ["GET", "/oauth/github/login-url/"],
+      ["POST", "/oauth/exchange/"]
+    ]);
+  });
+
+  it("never puts a malformed provider id in a path", () => {
+    expect(() => oauth.getOAuthLoginUrl("../users", { redirect_target: "https://app.test/cb", code_challenge: "c".repeat(43) })).toThrow();
+    expect(requestMock).not.toHaveBeenCalled();
+  });
 });

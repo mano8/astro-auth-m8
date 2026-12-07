@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ApiKeyAdminPublicSchema, ApiKeyCreatedSchema, ApiKeyCreateSchema, ApiKeyPublicSchema, ApiKeysAdminPublicSchema, ClientSessionPublicSchema, PrivilegedActionAuditPublicSchema, PrivilegedActionAuditsPublicSchema, PurgeRequestSchema, PurgeResponseSchema, RetentionWindowSchema, UserAuthorizationUpdateSchema, UserCreateSchema, UserUpdateMeSchema, UserUpdateSchema, GoogleExchangeResponseSchema, emptyStringAsNull } from "../src/runtime/schemas.js";
+import { ApiKeyAdminPublicSchema, ApiKeyCreatedSchema, ApiKeyCreateSchema, ApiKeyPublicSchema, ApiKeysAdminPublicSchema, ClientSessionPublicSchema, PrivilegedActionAuditPublicSchema, PrivilegedActionAuditsPublicSchema, PurgeRequestSchema, PurgeResponseSchema, RetentionWindowSchema, UserAuthorizationUpdateSchema, UserCreateSchema, UserUpdateMeSchema, UserUpdateSchema, GoogleExchangeResponseSchema, emptyStringAsNull, AuthProviderTypeSchema, OAuthExchangeResponseSchema, ServiceMetaSchema, UserPublicSchema, enabledOAuthProviders } from "../src/runtime/schemas.js";
 
 describe("contract schemas", () => {
   it("keeps secret session fields out of the public session schema", () => {
@@ -243,5 +243,72 @@ describe("emptyStringAsNull", () => {
     expect(schema.parse("https://example.com/")).toBe("https://example.com/");
     expect(schema.safeParse("nope").success).toBe(false);
     expect(schema.safeParse(42).success).toBe(false);
+  });
+});
+
+describe("provider ids are an open set (C4)", () => {
+  it("accepts any well-formed provider id and refuses malformed ones", () => {
+    for (const id of ["password", "google", "github", "microsoft", "x_y-z", "a".repeat(32)]) {
+      expect(AuthProviderTypeSchema.safeParse(id).success).toBe(true);
+    }
+    for (const id of ["GitHub", "", "a", "1github", "git hub", "a".repeat(33)]) {
+      expect(AuthProviderTypeSchema.safeParse(id).success).toBe(false);
+    }
+  });
+
+  it("parses a user of a provider this plugin has never heard of", () => {
+    const user = { id: "4a9f083a-b23b-4823-9aa2-0d01875c4216", email: "a@example.com", provider: "github" };
+    expect(UserPublicSchema.safeParse(user).success).toBe(true);
+  });
+
+  it("treats every non-password provider as an OAuth provider", () => {
+    expect(UserCreateSchema.safeParse({ provider: "github", email: "a@example.com", oauth_user_id: "1" }).success).toBe(true);
+    expect(UserCreateSchema.safeParse({ provider: "github", email: "a@example.com" }).success).toBe(false);
+    expect(UserCreateSchema.safeParse({ provider: "github", email: "a@example.com", oauth_user_id: "1", password: "password123" }).success).toBe(false);
+    expect(UserUpdateSchema.safeParse({ provider: "github", password: "password123" }).success).toBe(false);
+    expect(UserUpdateSchema.safeParse({ provider: "github", oauth_user_id: "1" }).success).toBe(true);
+  });
+});
+
+describe("OAuthExchangeResponseSchema (C4)", () => {
+  // The exchange body fa-auth-m8 2.5.0 returns for its test-only provider
+  // (tests/routes/test_oauth_provider_neutral.py): the adapter's "" avatar is
+  // already null, the name stripped.
+  const testProviderBody = {
+    version: 1,
+    auth_provider: "testprov",
+    access_token: "tok",
+    expires_at: 1700000000000,
+    user: { name: "Fake User", email: "fake.user@example.com", avatar: null }
+  };
+
+  it("accepts the exchange body of a provider other than Google", () => {
+    const result = OAuthExchangeResponseSchema.safeParse(testProviderBody);
+    expect(result.success).toBe(true);
+    expect(result.data?.auth_provider).toBe("testprov");
+  });
+
+  it("reuses the empty-to-null helper for name and avatar", () => {
+    const result = OAuthExchangeResponseSchema.safeParse({ ...testProviderBody, user: { email: "a@example.com", name: "", avatar: "" } });
+    expect(result.success).toBe(true);
+    expect(result.data?.user).toEqual({ email: "a@example.com", name: null, avatar: null });
+  });
+
+  it("refuses a malformed provider id and is the Google schema", () => {
+    expect(OAuthExchangeResponseSchema.safeParse({ ...testProviderBody, auth_provider: "Bad Id" }).success).toBe(false);
+    expect(GoogleExchangeResponseSchema).toBe(OAuthExchangeResponseSchema);
+  });
+});
+
+describe("enabledOAuthProviders (C4)", () => {
+  const meta = { service: "fa-auth-m8", version: "2.5.0", api_version: "v1", contract: { name: "fa-auth-m8", version: "2.0", range: ">=2.0.0 <3.0.0" } };
+
+  it("reads the enabled ids from /meta, keeping only valid ones", () => {
+    const parsed = ServiceMetaSchema.parse({ ...meta, oauth_providers: ["google", "github", "Bad", "google"] });
+    expect(enabledOAuthProviders(parsed)).toEqual(["google", "github"]);
+  });
+
+  it("is empty for a backend older than 2.5.0", () => {
+    expect(enabledOAuthProviders(ServiceMetaSchema.parse(meta))).toEqual([]);
   });
 });
