@@ -1,5 +1,15 @@
 import { request } from "../client.js";
-import { GoogleExchangeResponseSchema, GoogleLoginUrlResponseSchema, type GoogleExchangeResponse, type GoogleLoginUrlResponse } from "../schemas.js";
+import {
+  GoogleExchangeResponseSchema,
+  GoogleLoginUrlResponseSchema,
+  OAuthExchangeResponseSchema,
+  OAuthLoginUrlResponseSchema,
+  ProviderIdSchema,
+  type GoogleExchangeResponse,
+  type GoogleLoginUrlResponse,
+  type OAuthExchangeResponse,
+  type OAuthLoginUrlResponse
+} from "../schemas.js";
 import { markSessionPresent } from "../sessionHint.js";
 
 const VERIFIER_KEY = "fa-auth-m8:pkce-verifier";
@@ -27,6 +37,49 @@ export async function createPkcePair(): Promise<{ verifier: string; challenge: s
   return { verifier, challenge: base64Url(digest) };
 }
 
+export type OAuthLoginUrlParams = { redirect_target: string; code_challenge: string };
+export type OAuthExchangeBody = { code: string; code_verifier: string; client_hint?: string };
+
+/**
+ * Start an OAuth sign-in with any provider the backend has enabled
+ * (`GET /oauth/{provider}/login-url/`, fa-auth-m8 >= 2.5.0). The provider id
+ * is checked before any request: a malformed one never reaches a URL path.
+ * The ids a backend enables are listed by `GET /meta`
+ * (`enabledOAuthProviders`); an id it does not enable answers `404`.
+ */
+export function getOAuthLoginUrl(provider: string, params: OAuthLoginUrlParams): Promise<OAuthLoginUrlResponse> {
+  const id = ProviderIdSchema.parse(provider);
+  return request({
+    method: "GET",
+    path: `/oauth/${id}/login-url/`,
+    query: params,
+    schema: OAuthLoginUrlResponseSchema,
+    skipRefresh: true
+  });
+}
+
+/**
+ * Exchange the one-time code of any provider's callback for the session
+ * (`POST /oauth/exchange/`, fa-auth-m8 >= 2.5.0). The response names the
+ * provider in `auth_provider`.
+ */
+export async function exchangeOAuthCode(body: OAuthExchangeBody): Promise<OAuthExchangeResponse> {
+  const exchanged = await request({
+    method: "POST",
+    path: "/oauth/exchange/",
+    body,
+    schema: OAuthExchangeResponseSchema,
+    skipRefresh: true
+  });
+  markSessionPresent();
+  return exchanged;
+}
+
+/**
+ * Google's login URL. Kept on the `/google-api/login-url/` path, which every
+ * supported backend serves (a deprecated alias of
+ * `getOAuthLoginUrl("google", ...)` from fa-auth-m8 2.5.0 on).
+ */
 export function getGoogleLoginUrl(params: { redirect_target: string; code_challenge: string }): Promise<GoogleLoginUrlResponse> {
   return request({
     method: "GET",
@@ -37,7 +90,12 @@ export function getGoogleLoginUrl(params: { redirect_target: string; code_challe
   });
 }
 
-export async function exchangeGoogleCode(body: { code: string; code_verifier: string; client_hint?: string }): Promise<GoogleExchangeResponse> {
+/**
+ * The one-time code exchange on the `/google-api/exchange/` path, which every
+ * supported backend serves; from fa-auth-m8 2.5.0 on it accepts the code of
+ * any provider (a deprecated alias of `exchangeOAuthCode`).
+ */
+export async function exchangeGoogleCode(body: OAuthExchangeBody): Promise<GoogleExchangeResponse> {
   const exchanged = await request({
     method: "POST",
     path: "/google-api/exchange/",

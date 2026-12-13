@@ -5,8 +5,18 @@ import { z } from "zod";
 export const RoleTypeSchema = z.enum(["superadmin", "admin", "writer", "reader", "user"]);
 export type RoleType = z.infer<typeof RoleTypeSchema>;
 
-export const AuthProviderTypeSchema = z.enum(["password", "google"]);
-export type AuthProviderType = z.infer<typeof AuthProviderTypeSchema>;
+// Authentication provider ids are an OPEN set (fa-auth-m8 2.5.0, C4): the
+// server decides which providers it has configured, and a user of any of
+// them must parse here, so a new provider needs no plugin release. The
+// pattern is auth-sdk-m8's `PROVIDER_ID_PATTERN`: a lower-case letter, then
+// 1-31 lower-case letters, digits, `_` or `-`.
+export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9_-]{1,31}$/;
+export const ProviderIdSchema = z.string().regex(PROVIDER_ID_PATTERN);
+/** The built-in provider ids; others (e.g. `github`) are valid too. */
+export const BUILTIN_AUTH_PROVIDERS = ["password", "google"] as const;
+export const AuthProviderTypeSchema = ProviderIdSchema;
+// The built-in ids for autocompletion, and any other id.
+export type AuthProviderType = (typeof BUILTIN_AUTH_PROVIDERS)[number] | (string & {});
 
 const isoDate = z.string();
 const nullableIsoDate = isoDate.nullable();
@@ -86,15 +96,16 @@ export const UserCreateSchema = userCreateBase.superRefine((value, ctx) => {
       ctx.addIssue({ code: "custom", path: ["password"], message: "Password required for password provider" });
     }
     if (value.oauth_user_id != null) {
-      ctx.addIssue({ code: "custom", path: ["oauth_user_id"], message: "oauth_user_id is only supported for Google users" });
+      ctx.addIssue({ code: "custom", path: ["oauth_user_id"], message: "oauth_user_id is only supported for OAuth users" });
     }
   }
-  if (value.provider === "google") {
+  // Every other provider is an OAuth provider (an open set).
+  if (value.provider !== undefined && value.provider !== "password") {
     if (!value.oauth_user_id) {
-      ctx.addIssue({ code: "custom", path: ["oauth_user_id"], message: "oauth_user_id required for Google provider" });
+      ctx.addIssue({ code: "custom", path: ["oauth_user_id"], message: "oauth_user_id required for an OAuth provider" });
     }
     if (value.password != null) {
-      ctx.addIssue({ code: "custom", path: ["password"], message: "password is not supported for Google users" });
+      ctx.addIssue({ code: "custom", path: ["password"], message: "password is not supported for OAuth users" });
     }
   }
 });
@@ -113,8 +124,8 @@ export const UserUpdateSchema = z.object({
   if (value.provider === "password" && value.oauth_user_id != null) {
     ctx.addIssue({ code: "custom", path: ["oauth_user_id"], message: "oauth_user_id is not supported for password users" });
   }
-  if (value.provider === "google" && value.password != null) {
-    ctx.addIssue({ code: "custom", path: ["password"], message: "password is not supported for Google users" });
+  if (value.provider != null && value.provider !== "password" && value.password != null) {
+    ctx.addIssue({ code: "custom", path: ["password"], message: "password is not supported for OAuth users" });
   }
 });
 export type UserUpdate = z.infer<typeof UserUpdateSchema>;
@@ -297,9 +308,24 @@ export const ServiceMetaSchema = z.object({
     name: z.string(),
     version: z.string(),
     range: z.string()
-  }).passthrough()
+  }).passthrough(),
+  // The enabled OAuth provider ids (fa-auth-m8 >= 2.5.0; absent before).
+  // Loosely typed so one odd entry never breaks the compatibility preflight;
+  // read it through `enabledOAuthProviders`, which keeps only valid ids.
+  oauth_providers: z.array(z.string()).optional()
 }).passthrough();
 export type ServiceMeta = z.infer<typeof ServiceMetaSchema>;
+
+/**
+ * The OAuth provider ids a backend has enabled, from its `GET /meta`.
+ *
+ * Only well-formed ids, deduplicated, in the server's order. An older backend
+ * (before fa-auth-m8 2.5.0) lists none: `[]`.
+ */
+export function enabledOAuthProviders(meta: Pick<ServiceMeta, "oauth_providers">): string[] {
+  const ids = (meta.oauth_providers ?? []).filter((id) => ProviderIdSchema.safeParse(id).success);
+  return [...new Set(ids)];
+}
 
 export const JwkSchema = z.object({
   kty: z.string()
@@ -310,23 +336,53 @@ export const JwksSchema = z.object({
 }).passthrough();
 export type Jwks = z.infer<typeof JwksSchema>;
 
-export const GoogleLoginUrlResponseSchema = z.object({
+export const OAuthLoginUrlResponseSchema = z.object({
   url: z.string().url()
 }).strict();
-export type GoogleLoginUrlResponse = z.infer<typeof GoogleLoginUrlResponseSchema>;
+export type OAuthLoginUrlResponse = z.infer<typeof OAuthLoginUrlResponseSchema>;
+/** Google's login-URL response: the provider-neutral schema. */
+export const GoogleLoginUrlResponseSchema = OAuthLoginUrlResponseSchema;
+export type GoogleLoginUrlResponse = OAuthLoginUrlResponse;
 
-export const GoogleExchangeResponseSchema = z.object({
+/**
+ * Accept `schema`'s values or `null`, reading an empty (or whitespace-only)
+ * string as `null` before `schema` validates.
+ *
+ * `fa-auth-m8` up to `2.4.0` sends `""` for an OAuth account's missing name
+ * or avatar, and `""` is not a URL: without this, the host refused every
+ * Google sign-in of an account without an avatar (N131). A non-empty value
+ * still has to pass `schema`, so a non-URL avatar is still refused. Every
+ * OAuth exchange schema uses this one helper for its optional profile fields.
+ * Add `.optional()` at the call site when the key may be absent.
+ */
+export function emptyStringAsNull<T extends z.ZodType>(schema: T) {
+  return z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+    schema.nullable()
+  );
+}
+
+/**
+ * The one-time code exchange of any OAuth provider (`POST /oauth/exchange/`,
+ * and its alias `POST /google-api/exchange/`). `auth_provider` names the
+ * provider; each optional user field is a value or `null`, and an empty
+ * string reads as `null` (`emptyStringAsNull`).
+ */
+export const OAuthExchangeResponseSchema = z.object({
   version: z.union([z.string(), z.number()]),
-  auth_provider: z.string(),
+  auth_provider: ProviderIdSchema,
   access_token: z.string(),
   expires_at: z.number(),
   user: z.object({
-    name: z.string().nullable().optional(),
+    name: emptyStringAsNull(z.string()).optional(),
     email: z.string().email(),
-    avatar: z.string().url().nullable().optional()
+    avatar: emptyStringAsNull(z.string().max(255).url()).optional()
   }).strict()
 }).strict();
-export type GoogleExchangeResponse = z.infer<typeof GoogleExchangeResponseSchema>;
+export type OAuthExchangeResponse = z.infer<typeof OAuthExchangeResponseSchema>;
+/** Google's exchange response: the provider-neutral schema. */
+export const GoogleExchangeResponseSchema = OAuthExchangeResponseSchema;
+export type GoogleExchangeResponse = OAuthExchangeResponse;
 
 export const LoginFormSchema = z.object({
   username: z.string().email(),

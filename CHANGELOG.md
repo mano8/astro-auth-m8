@@ -8,6 +8,35 @@ this package's own surface: a backend contract repoint is always a major.
 
 ## [Unreleased]
 
+### Added
+
+- **Provider-neutral OAuth (`C4`, for `fa-auth-m8` `2.5.0`).**
+  `getOAuthLoginUrl(provider, params)` (`GET /oauth/{provider}/login-url/`),
+  `exchangeOAuthCode(body)` (`POST /oauth/exchange/`) and
+  `useOAuthLogin(provider, redirectUri)`; `OAuthLoginUrlResponseSchema` and
+  `OAuthExchangeResponseSchema` (its `name`/`avatar` reuse
+  `emptyStringAsNull`). A malformed provider id is refused before any
+  request. `enabledOAuthProviders(meta)` reads the enabled provider ids from
+  `GET /meta` (`[]` before `2.5.0`); `ServiceMetaSchema` gains an optional
+  `oauth_providers`. These need `fa-auth-m8` `2.5.0`.
+- `ProviderIdSchema`, `PROVIDER_ID_PATTERN` and `BUILTIN_AUTH_PROVIDERS`.
+
+### Changed
+
+- **Provider ids are an open set.** `AuthProviderTypeSchema` accepts any
+  well-formed id (`^[a-z][a-z0-9_-]{1,31}$`, auth-sdk-m8's pattern) instead
+  of only `password` and `google`, so a user of a provider added to the
+  backend later still parses. `AuthProviderType` is
+  `"password" | "google" | (string & {})`: code that switches exhaustively
+  over the two names needs a default branch. `UserCreateSchema` and
+  `UserUpdateSchema` treat every provider other than `password` as an OAuth
+  provider.
+- `GoogleLoginUrlResponseSchema` and `GoogleExchangeResponseSchema` are the
+  provider-neutral schemas; `getGoogleLoginUrl`, `exchangeGoogleCode` and
+  `useGoogleLogin` keep the `/google-api/` paths, which every supported
+  backend serves (deprecated aliases from `2.5.0`, where the exchange alias
+  accepts any provider's code).
+
 ## 2.7.5
 
 Tracks `fa-auth-m8` `2.4.0`, the account-security release. A patch: the
