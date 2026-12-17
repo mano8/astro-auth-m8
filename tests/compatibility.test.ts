@@ -20,8 +20,8 @@ describe("fa-auth-m8 compatibility contract", () => {
   it("exports the tested contract metadata", () => {
     expect(FA_AUTH_M8_CONTRACT).toBe("fa-auth-m8@2.0");
     expect(FA_AUTH_M8_CONTRACT_VERSION).toBe("2.0");
-    expect(FA_AUTH_M8_TESTED_SERVICE_VERSION).toBe("2.4.0");
-    expect(FA_AUTH_M8_SERVICE_VERSION_RANGE).toBe(">=2.0.0 <3.0.0");
+    expect(FA_AUTH_M8_TESTED_SERVICE_VERSION).toBe("2.5.2");
+    expect(FA_AUTH_M8_SERVICE_VERSION_RANGE).toBe(">=2.4.0 <3.0.0");
   });
 
   // The `faAuthM8` block is the published, machine-readable half of the same
@@ -44,9 +44,12 @@ describe("fa-auth-m8 compatibility contract", () => {
   });
 
   it("checks service version ranges", () => {
-    expect(isFaAuthM8ServiceVersionCompatible("2.0.0")).toBe(true);
-    expect(isFaAuthM8ServiceVersionCompatible("2.0.1+build.1")).toBe(true);
-    expect(isFaAuthM8ServiceVersionCompatible("2.1.0")).toBe(true);
+    expect(isFaAuthM8ServiceVersionCompatible("2.4.0")).toBe(true);
+    expect(isFaAuthM8ServiceVersionCompatible("2.4.1+build.1")).toBe(true);
+    expect(isFaAuthM8ServiceVersionCompatible("2.5.0")).toBe(true);
+    // The floor (D-m): below 2.4.0 an email change cannot be re-authenticated.
+    expect(isFaAuthM8ServiceVersionCompatible("2.3.9")).toBe(false);
+    expect(isFaAuthM8ServiceVersionCompatible("2.0.0")).toBe(false);
     expect(isFaAuthM8ServiceVersionCompatible("2.9.9")).toBe(true);
     expect(isFaAuthM8ServiceVersionCompatible("1.9.9")).toBe(false);
     expect(isFaAuthM8ServiceVersionCompatible("3.0.0")).toBe(false);
@@ -56,26 +59,26 @@ describe("fa-auth-m8 compatibility contract", () => {
   it("accepts matching contract or service metadata", () => {
     expect(getFaAuthM8Compatibility({ auth_contract_version: "2.0" })).toMatchObject({ status: "compatible", contractVersion: "2.0" });
     expect(getFaAuthM8Compatibility({ contract_version: "fa-auth-m8@2.0" })).toMatchObject({ status: "compatible", contractVersion: "fa-auth-m8@2.0" });
-    expect(getFaAuthM8Compatibility({ fa_auth_m8_version: "2.0.0" })).toMatchObject({ status: "compatible", serviceVersion: "2.0.0" });
-    expect(getFaAuthM8Compatibility({ service_version: "2.0.1" })).toMatchObject({ status: "compatible", serviceVersion: "2.0.1" });
-    expect(getFaAuthM8Compatibility({ version: "2.0.0" })).toMatchObject({ status: "compatible", serviceVersion: "2.0.0" });
+    expect(getFaAuthM8Compatibility({ fa_auth_m8_version: "2.4.0" })).toMatchObject({ status: "compatible", serviceVersion: "2.4.0" });
+    expect(getFaAuthM8Compatibility({ service_version: "2.4.1" })).toMatchObject({ status: "compatible", serviceVersion: "2.4.1" });
+    expect(getFaAuthM8Compatibility({ version: "2.5.2" })).toMatchObject({ status: "compatible", serviceVersion: "2.5.2" });
   });
 
   it("reads the GET /meta payload shape (nested contract + version)", () => {
     const meta = {
       service: "fa-auth-m8",
-      version: "2.0.0",
+      version: "2.4.0",
       api_version: "v1",
       contract: { name: "fa-auth-m8", version: "2.0", range: ">=2.0.0 <2.1.0" }
     };
     expect(getFaAuthM8Compatibility(meta)).toMatchObject({
       status: "compatible",
       contractVersion: "2.0",
-      serviceVersion: "2.0.0"
+      serviceVersion: "2.4.0"
     });
     // A nested contract whose version mismatches is rejected.
     expect(
-      getFaAuthM8Compatibility({ version: "2.0.0", contract: { version: "2.1" } })
+      getFaAuthM8Compatibility({ version: "2.4.0", contract: { version: "2.1" } })
     ).toMatchObject({ status: "incompatible", contractVersion: "2.1" });
   });
 
@@ -86,14 +89,14 @@ describe("fa-auth-m8 compatibility contract", () => {
     // service-version and payload-shape axes drift unnoticed across the fleet.
     const meta = {
       service: "fa-auth-m8",
-      version: "2.0.3",
+      version: "2.5.2",
       api_version: "v1",
       contract: { name: "fa-auth-m8", version: "2.0", range: ">=2.0.0 <3.0.0" }
     };
     expect(getFaAuthM8Compatibility(meta)).toMatchObject({
       status: "compatible",
       contractVersion: "2.0",
-      serviceVersion: "2.0.3"
+      serviceVersion: "2.5.2"
     });
     expect(() => assertFaAuthM8Compatibility(meta)).not.toThrow();
 
@@ -111,7 +114,7 @@ describe("fa-auth-m8 compatibility contract", () => {
     // version digits happen to line up.
     const wrongService = {
       service: "fa-media-m8",
-      version: "2.0.0",
+      version: "2.4.0",
       api_version: "v1",
       contract: { name: "fa-media-m8", version: "2.0", range: ">=2.0.0 <3.0.0" }
     };
@@ -139,8 +142,9 @@ describe("fa-auth-m8 compatibility contract", () => {
     expect(getFaAuthM8Compatibility({})).toMatchObject({ status: "unknown" });
     expect(() => assertFaAuthM8Compatibility({})).toThrow("No fa-auth-m8 contract or service version metadata was provided");
     expect(assertFaAuthM8Compatibility({}, false)).toMatchObject({ status: "unknown" });
-    expect(assertFaAuthM8Compatibility({ service_version: "2.0.0" })).toMatchObject({ status: "compatible" });
-    expect(assertFaAuthM8Compatibility({ service_version: "2.1.0" })).toMatchObject({ status: "compatible" });
+    expect(assertFaAuthM8Compatibility({ service_version: "2.4.0" })).toMatchObject({ status: "compatible" });
+    expect(assertFaAuthM8Compatibility({ service_version: "2.5.2" })).toMatchObject({ status: "compatible" });
+    expect(() => assertFaAuthM8Compatibility({ service_version: "2.1.0" })).toThrow("Expected fa-auth-m8 service version >=2.4.0 <3.0.0");
     expect(() => assertFaAuthM8Compatibility({ service_version: "3.0.0" })).toThrow("Expected fa-auth-m8 service version");
     expect(() => assertFaAuthM8Compatibility({ auth_contract_version: "0.8" })).toThrow("Expected fa-auth-m8@2.0");
   });

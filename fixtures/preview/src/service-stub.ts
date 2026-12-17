@@ -90,7 +90,7 @@ export function installServiceStub(): typeof globalThis.fetch {
       return json({
         contract_name: "fa-auth-m8",
         contract_version: "2.0",
-        service_version: "2.0.3",
+        service_version: "2.5.2",
         service_name: "fa-auth-m8"
       });
     }

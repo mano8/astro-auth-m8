@@ -8,6 +8,30 @@ this package's own surface: a backend contract repoint is always a major.
 
 ## [Unreleased]
 
+## 2.8.0
+
+Tracks `fa-auth-m8` `2.5.2` and raises the supported floor to `2.4.0`. A
+minor: it adds provider-neutral OAuth (`C4`) and email re-authentication,
+and narrows the supported service range to `>=2.4.0 <3.0.0` (`D-m`). The
+`fa-auth-m8@2.0` contract and the `3.0.0` ceiling stay, and no peer range
+changes. It also serializes identity transitions and isolates each user's
+data (`U0`), and makes `logout()` end the session at the server (#50).
+
+### Supported backend
+
+- **Tested service version `2.4.0` → `2.5.2`; minimum `2.0.0` → `2.4.0`**
+  (`FA_AUTH_M8_TESTED_SERVICE_VERSION`, `FA_AUTH_M8_MIN_SERVICE_VERSION`,
+  `package.json` `faAuthM8`, README, `REPOSITORY_CONTEXT.md`). `fa-auth-m8`
+  `2.5.2` keeps `CONTRACT_VERSION` `2.0` and `CONTRACT_RANGE`
+  `>=2.0.0 <3.0.0`. It was published and read back from Docker Hub
+  (tag `v2.5.2` = `main` `52001d0`, index `sha256:ac2f5a2b…`, amd64 and
+  arm64, in-image `__version__` `2.5.2`). A backend below `2.4.0` still
+  answers, but the browser preflight now warns that it is out of range, and
+  `assertFaAuthM8Compatibility` throws. From `2.4.0` an email change needs
+  `current_password`, which this release sends; the provider-neutral OAuth
+  calls need `2.5.0`, and `enabledOAuthProviders(meta)` returns `[]` below
+  it.
+
 ### Added
 
 - **Provider-neutral OAuth (`C4`, for `fa-auth-m8` `2.5.0`).**

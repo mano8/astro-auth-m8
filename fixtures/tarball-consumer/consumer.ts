@@ -36,14 +36,14 @@ assert(
   `unexpected contract: ${FA_AUTH_M8_CONTRACT}`
 );
 assert(
-  FA_AUTH_M8_SERVICE_VERSION_RANGE === ">=2.0.0 <3.0.0",
+  FA_AUTH_M8_SERVICE_VERSION_RANGE === ">=2.4.0 <3.0.0",
   `unexpected service range: ${FA_AUTH_M8_SERVICE_VERSION_RANGE}`
 );
 
 // A service inside the supported range is blessed; one outside it is named
 // rather than tolerated.
 assert(
-  assertFaAuthM8Compatibility({ version: "2.0.0" }).status === "compatible",
+  assertFaAuthM8Compatibility({ version: "2.5.2" }).status === "compatible",
   "a service inside the supported range was not judged compatible"
 );
 assert(
