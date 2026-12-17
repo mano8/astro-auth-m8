@@ -15,7 +15,7 @@ vi.mock("../src/runtime/api/ops.js", () => opsApi);
 import { installFaAuthBrowserAdapter } from "../src/runtime/browserAdapter.js";
 
 // compatible per the current fa-auth-m8@2.0 contract.
-const COMPATIBLE_META = { contract: { version: "2.0" }, version: "2.0.0" };
+const COMPATIBLE_META = { contract: { version: "2.0" }, version: "2.5.2" };
 
 async function flushPreflight() {
   await new Promise((resolve) => setTimeout(resolve, 0));

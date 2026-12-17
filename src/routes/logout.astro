@@ -24,8 +24,17 @@ import AuthStyles from "./_AuthStyles.astro";
 </StarterLogoutPage>
 <script>
   import { logout } from "@mano8/astro-auth-m8/client";
+  import { UnauthenticatedError } from "@mano8/astro-auth-m8/errors";
   document.getElementById("fa-auth-logout")?.addEventListener("click", async () => {
-    await logout();
+    try {
+      // `logout()` sends a bearer even on this freshly loaded page: it
+      // refreshes first when no access token is in memory (#50).
+      await logout();
+    } catch (error) {
+      // No session at the server either: already signed out. Any other
+      // failure (the service could not end the session) stays on this page.
+      if (!(error instanceof UnauthenticatedError)) throw error;
+    }
     window.location.assign("../auth/login");
   });
 </script>

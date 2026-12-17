@@ -2,10 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { deleteProfile, getProfile, updatePassword, updateProfile } from "../api/profile.js";
 import { refetchOrThrow } from "./queryHelpers.js";
-import { authKeys } from "../queryKeys.js";
+import { useAuthKeys } from "./useAuthKeys.js";
 import type { UpdatePassword, UserPublic, UserUpdateMe } from "../schemas.js";
 
 export function useProfile(load = true) {
+  const authKeys = useAuthKeys();
   const queryClient = useQueryClient();
   const profileQuery = useQuery({
     queryKey: authKeys.profile(),

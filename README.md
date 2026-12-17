@@ -18,7 +18,7 @@ Use it with a `fa-auth-m8` backend that satisfies the `fa-auth-m8@2.0` contract.
 
 ## Backend contract
 
-This package targets the `fa-auth-m8@2.0` API contract and tracks `fa-auth-m8` service version `2.4.0`. Supported backend service versions are `>=2.0.0 <3.0.0` - the contract is unchanged across the 2.x line, so older 2.x backends remain supported.
+This package targets the `fa-auth-m8@2.0` API contract and tracks `fa-auth-m8` service version `2.5.2`. Supported backend service versions are `>=2.4.0 <3.0.0`: the contract is unchanged across the 2.x line, but from `2.4.0` an email change needs `current_password`, which this package sends, and its re-authentication and identity handling are tested from `2.4.0` on. An older 2.x backend still answers; the preflight reports it out of range.
 
 Compatibility helpers are exported from `@mano8/astro-auth-m8/compatibility`. `fa-auth-m8` (>= 1.0.0) exposes a public `GET {API_PREFIX}/meta` route returning a `ServiceMeta` payload - pass it straight to the assert:
 
@@ -128,6 +128,27 @@ emitAuthRevocation(updated.id);
 ```
 
 A mounted `AuthProvider` listens for it and, when the id is the signed-in principal's, re-reads the profile immediately rather than waiting for the next incidental `getProfile()`. It raises `loading` while doing so, so `RequireRole`/`RequireAuth` fall back instead of rendering privileged UI from superseded claims. Notifications for any other user id are ignored. The backend remains the authority; this only stops a stale client view outliving the change.
+
+## Identity transitions
+
+A login, an OAuth exchange, a logout, a refused refresh and another tab's sign-in each change which user this browser context is. The runtime orders them so nothing of the previous identity is shown, kept or sent as the new one:
+
+- **One identity at a time.** Each transition starts a new identity epoch. Requests of the previous one are aborted and reject with a `DOMException` named `AbortError` (TanStack Query and most hosts already ignore it); a late answer is never applied, cleared on, refreshed for or retried as the new user.
+- **Cookie-changing requests are serialized.** Refresh, login, OAuth exchange and logout run one at a time, each waiting for the previous response (and its `Set-Cookie`). With the Web Locks API the order holds across every tab and window of the origin. One refresh is shared by the client's `401` retry, `refreshToken()`, the provider bootstrap and the browser adapter.
+- **A login replaces the session it finds.** Signing in while this context holds a session ends that session at the server first.
+- **Other tabs follow.** A transition is announced on a `BroadcastChannel` (or a `storage` event) carrying a random id only. The other contexts drop their identity and resolve it again.
+- **Without Web Locks, never adopt.** If a refresh returns another user than the one shown, a browser without Web Locks cannot tell a newer login elsewhere from a stale answer: it ends both sessions and shows signed out. With Web Locks it adopts the new user. The mode is logged once at debug level.
+- **The cache follows the user.** `AuthProvider` cancels and removes every `auth` query on a transition, and the hooks key private data by the user id. A host sharing its `QueryClient` with other plugins should also mount a new client per identity, so their data cannot outlive the user either.
+
+`logout()` always sends a bearer the service accepts. On a page that has just loaded (no access token in memory yet) or with an expired token, it refreshes the cookie first. When the service has no session either, it clears the local state and rejects with an `UnauthenticatedError`.
+
+### Email changes
+
+From `fa-auth-m8` `2.4.0`, changing the email through `updateProfile` (`PATCH /profile/update/me/`) needs `current_password` for a password account, and is refused for an OAuth account. The refusals reject with an `EmailChangeError` (from `@mano8/astro-auth-m8/errors`, a subclass of `ApiError`) whose `reason` is `current_password_required`, `incorrect_password` or `not_allowed`. A successful change revokes every session, this one included, so the user signs in again with the new email.
+
+### OAuth callback
+
+`fa-auth-m8` returns to the callback page with `#auth_code=…` on success and `#auth_error=…` on a refusal. The starter callback reads the fragment first, shows one generic message on a refusal, and removes the fragment from the address bar before it sends anything. The query forms (`?code=`, `?auth_code=`) still work but are **deprecated**: no `fa-auth-m8` version sends them, and a release that announces it will remove them.
 
 ## Modes
 

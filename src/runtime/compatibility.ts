@@ -1,24 +1,20 @@
 export const FA_AUTH_M8_CONTRACT_ID = "fa-auth-m8";
 export const FA_AUTH_M8_CONTRACT_VERSION = "2.0";
 export const FA_AUTH_M8_CONTRACT = `${FA_AUTH_M8_CONTRACT_ID}@${FA_AUTH_M8_CONTRACT_VERSION}` as const;
-// 2.4.0 is the fa-auth-m8 release this plugin currently targets. The MIN
-// stays at 2.0.0: the `fa-auth-m8@2.0` API contract is unchanged by 2.1.0
-// (JWKS kid/key binding, audit J1-J4), 2.2.0 (auth-sdk-m8 3.2.0 floor),
-// 2.2.1 (init-keys.sh verifies the kid binding on rerun -- provisioning
-// only), 2.2.2 (Debian patch layer), 2.2.3 (UTC session clock and
-// timestamptz columns; list routes validate each row explicitly -- same
-// payloads), 2.2.4 (auth-sdk-m8 3.2.2, lock CVE fixes), 2.2.5
-// (auth-sdk-m8 3.2.3, redis 8 -- dependencies only), 2.3.0 (auth-sdk-m8
-// 3.3.0; a private-API consumer may hold two secrets during a rotation --
-// server configuration only, no route or payload change) and 2.4.0 (the
-// account-security release: same routes and payload shapes, but an email
-// change through PATCH /profile/update/me/ now needs `current_password`,
-// which this release's headless `updateMe` cannot send -- the server refuses
-// it, failing closed; the next release adds it and raises this floor to
-// 2.4.0), so raising the floor here would reject backends this plugin still
-// speaks to.
-export const FA_AUTH_M8_TESTED_SERVICE_VERSION = "2.4.0";
-export const FA_AUTH_M8_MIN_SERVICE_VERSION = "2.0.0";
+// 2.5.2 is the fa-auth-m8 release this plugin currently targets: 2.5.0
+// (provider-neutral OAuth and the open provider id, `C4`, with Google's empty
+// avatar read as null, `S1FA`), 2.5.1 (the 72-byte password check) and 2.5.2
+// (a cancelled Google consent redirects to `#auth_error`). The
+// `fa-auth-m8@2.0` API contract is unchanged across the 2.x line
+// (CONTRACT_RANGE >=2.0.0 <3.0.0), so the contract constants and the MAX stay.
+// The MIN is 2.4.0 (D-m): from 2.4.0 an email change through
+// PATCH /profile/update/me/ needs `current_password`, which this release's
+// `updateProfile` sends, and 2.4.0 is the account-security release this
+// plugin's re-authentication and identity handling (`U0`) are tested
+// against. An older 2.x backend still answers, but the preflight now reports
+// it out of range (a warning; `assertFaAuthM8Compatibility` throws).
+export const FA_AUTH_M8_TESTED_SERVICE_VERSION = "2.5.2";
+export const FA_AUTH_M8_MIN_SERVICE_VERSION = "2.4.0";
 export const FA_AUTH_M8_MAX_SERVICE_VERSION_EXCLUSIVE = "3.0.0";
 export const FA_AUTH_M8_SERVICE_VERSION_RANGE = `>=${FA_AUTH_M8_MIN_SERVICE_VERSION} <${FA_AUTH_M8_MAX_SERVICE_VERSION_EXCLUSIVE}`;
 

@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const requestMock = vi.hoisted(() => vi.fn());
+const callMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/runtime/client.js", () => ({
   request: requestMock
 }));
 
-vi.mock("../src/runtime/tokenStore.js", () => ({
-  clearToken: vi.fn(),
-  setToken: vi.fn()
+// The cookie-lane calls (login, refresh, logout, OAuth exchange) send through
+// `http.call`; the identity coordinator itself is the real one.
+vi.mock("../src/runtime/http.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/http.js")>()),
+  call: callMock
 }));
 
 import * as apiKeys from "../src/runtime/api/apiKeys.js";
@@ -20,45 +23,46 @@ import * as profile from "../src/runtime/api/profile.js";
 import * as security from "../src/runtime/api/security.js";
 import * as sessions from "../src/runtime/api/sessions.js";
 import * as users from "../src/runtime/api/users.js";
-import { clearToken, setToken } from "../src/runtime/tokenStore.js";
+import { ApiError, EmailChangeError, UnauthenticatedError } from "../src/runtime/errors.js";
+import { getToken, resetIdentityCoordinator } from "../src/runtime/tokenStore.js";
 
 beforeEach(() => {
+  resetIdentityCoordinator();
   requestMock.mockReset();
   requestMock.mockResolvedValue({ access_token: "t", token_type: "bearer", message: "ok" });
-  vi.mocked(clearToken).mockClear();
-  vi.mocked(setToken).mockClear();
+  callMock.mockReset();
+  callMock.mockResolvedValue({ access_token: "t", token_type: "bearer", message: "ok" });
 });
 
 describe("auth API", () => {
   it("logs in, refreshes, logs out, and tests tokens", async () => {
     await auth.login("a@example.com", "pw");
-    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ method: "POST", path: "/login/access-token", form: { username: "a@example.com", password: "pw" }, skipRefresh: true }));
-    expect(setToken).toHaveBeenCalledWith("t");
+    expect(callMock).toHaveBeenLastCalledWith(expect.objectContaining({ method: "POST", path: "/login/access-token", form: { username: "a@example.com", password: "pw" } }), null);
+    expect(getToken()).toBe("t");
     await auth.refreshToken();
-    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/login/refresh-token/", skipRefresh: true }));
+    expect(callMock).toHaveBeenLastCalledWith(expect.objectContaining({ method: "POST", path: "/login/refresh-token/" }), null);
     await auth.logout();
-    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/login/logout/", auth: true, skipRefresh: true }));
-    expect(clearToken).toHaveBeenCalled();
+    expect(callMock).toHaveBeenLastCalledWith(expect.objectContaining({ method: "POST", path: "/login/logout/" }), "t");
+    expect(getToken()).toBeNull();
     await auth.testToken();
     expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/login/test-token/", auth: true }));
   });
 
   it("reuses the in-flight refresh request", async () => {
     let resolveRefresh: ((value: { access_token: string; token_type: string }) => void) | undefined;
-    requestMock.mockImplementationOnce(() => new Promise((resolve) => {
+    callMock.mockImplementationOnce(() => new Promise((resolve) => {
       resolveRefresh = resolve;
     }));
 
     const first = auth.refreshToken();
     const second = auth.refreshToken();
-
-    expect(requestMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(callMock).toHaveBeenCalledTimes(1));
     resolveRefresh?.({ access_token: "shared", token_type: "bearer" });
 
     await expect(first).resolves.toMatchObject({ access_token: "shared" });
     await expect(second).resolves.toMatchObject({ access_token: "shared" });
-    expect(setToken).toHaveBeenCalledTimes(1);
-    expect(setToken).toHaveBeenCalledWith("shared");
+    expect(callMock).toHaveBeenCalledTimes(1);
+    expect(getToken()).toBe("shared");
   });
 });
 
@@ -112,11 +116,11 @@ describe("session hint at the API boundary", () => {
 
   it("leaves the hint alone when the call fails", async () => {
     store.set(HINT_KEY, "1");
-    requestMock.mockRejectedValueOnce(new Error("network down"));
+    callMock.mockRejectedValueOnce(new Error("network down"));
     await expect(oauth.exchangeGoogleCode({ code: "code", code_verifier: "v" })).rejects.toThrow("network down");
     expect(store.get(HINT_KEY)).toBe("1");
 
-    requestMock.mockRejectedValueOnce(new Error("network down"));
+    callMock.mockRejectedValueOnce(new Error("network down"));
     await expect(auth.login("a@example.com", "pw")).rejects.toThrow("network down");
     expect(store.get(HINT_KEY)).toBe("1");
   });
@@ -129,6 +133,42 @@ describe("feature API wrappers", () => {
     await profile.updatePassword({ current_password: "password1", new_password: "password2" });
     await profile.deleteProfile();
     expect(requestMock.mock.calls.map(([arg]) => arg.path)).toEqual(["/profile/get/me/", "/profile/update/me/", "/profile/me/password/", "/profile/delete/me/"]);
+  });
+
+  it("types the refusals of an email change (U0 (1))", async () => {
+    const cases: Array<[ApiError, string | null]> = [
+      [new ApiError(400, "current_password is required to change the email"), "current_password_required"],
+      [new ApiError(400, "Incorrect password"), "incorrect_password"],
+      [new ApiError(403, "The email of a Google account cannot be changed"), "not_allowed"],
+      [new ApiError(400, "value is not a valid email address"), null],
+      [new ApiError(409, "User with this email already exists"), null]
+    ];
+    for (const [refusal, reason] of cases) {
+      requestMock.mockRejectedValueOnce(refusal);
+      const error = await profile.updateProfile({ email: "new@example.com", current_password: "password1" }).catch((err: unknown) => err);
+      if (reason) {
+        expect(error).toBeInstanceOf(EmailChangeError);
+        expect(error).toBeInstanceOf(ApiError);
+        expect(error).toMatchObject({ reason, status: refusal.status, detail: refusal.detail, name: "EmailChangeError" });
+      } else {
+        expect(error).toBe(refusal);
+      }
+    }
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ body: { email: "new@example.com", current_password: "password1" } }));
+
+    // Not an email change, or not an API refusal: passed through as it came.
+    const forbidden = new ApiError(403, "nope");
+    requestMock.mockRejectedValueOnce(forbidden);
+    await expect(profile.updateProfile({ full_name: "Ada" })).rejects.toBe(forbidden);
+    const expired = new UnauthenticatedError();
+    requestMock.mockRejectedValueOnce(expired);
+    await expect(profile.updateProfile({ email: "new@example.com" })).rejects.toBe(expired);
+    const offline = new TypeError("fetch failed");
+    requestMock.mockRejectedValueOnce(offline);
+    await expect(profile.updateProfile({ email: "new@example.com" })).rejects.toBe(offline);
+    const odd = new ApiError(400, { detail: "structured" });
+    requestMock.mockRejectedValueOnce(odd);
+    await expect(profile.updateProfile({ email: "new@example.com" })).rejects.toBe(odd);
   });
 
   it("covers API key endpoints", async () => {
@@ -218,17 +258,17 @@ describe("oauth helpers", () => {
     expect(pair.verifier).toMatch(/^[A-Za-z0-9_-]+$/);
     await oauth.getGoogleLoginUrl({ redirect_target: "https://app.test/callback", code_challenge: pair.challenge });
     await oauth.exchangeGoogleCode({ code: "code", code_verifier: pair.verifier, client_hint: "web" });
-    expect(requestMock.mock.calls.map(([arg]) => arg.path)).toEqual(["/google-api/login-url/", "/google-api/exchange/"]);
+    expect(requestMock.mock.calls.map(([arg]) => arg.path)).toEqual(["/google-api/login-url/"]);
+    expect(callMock).toHaveBeenLastCalledWith(expect.objectContaining({ method: "POST", path: "/google-api/exchange/", body: { code: "code", code_verifier: pair.verifier, client_hint: "web" } }), null);
+    expect(getToken()).toBe("t");
     vi.unstubAllGlobals();
   });
 
   it("calls the provider-neutral endpoints (C4)", async () => {
     await oauth.getOAuthLoginUrl("github", { redirect_target: "https://app.test/callback", code_challenge: "c".repeat(43) });
     await oauth.exchangeOAuthCode({ code: "code", code_verifier: "v".repeat(43) });
-    expect(requestMock.mock.calls.map(([arg]) => [arg.method, arg.path])).toEqual([
-      ["GET", "/oauth/github/login-url/"],
-      ["POST", "/oauth/exchange/"]
-    ]);
+    expect(requestMock.mock.calls.map(([arg]) => [arg.method, arg.path])).toEqual([["GET", "/oauth/github/login-url/"]]);
+    expect(callMock).toHaveBeenLastCalledWith(expect.objectContaining({ method: "POST", path: "/oauth/exchange/" }), null);
   });
 
   it("never puts a malformed provider id in a path", () => {

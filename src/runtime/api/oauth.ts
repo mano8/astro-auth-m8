@@ -10,7 +10,8 @@ import {
   type OAuthExchangeResponse,
   type OAuthLoginUrlResponse
 } from "../schemas.js";
-import { markSessionPresent } from "../sessionHint.js";
+import { call } from "../http.js";
+import { signIn } from "../session.js";
 
 const VERIFIER_KEY = "fa-auth-m8:pkce-verifier";
 
@@ -63,16 +64,11 @@ export function getOAuthLoginUrl(provider: string, params: OAuthLoginUrlParams):
  * (`POST /oauth/exchange/`, fa-auth-m8 >= 2.5.0). The response names the
  * provider in `auth_provider`.
  */
-export async function exchangeOAuthCode(body: OAuthExchangeBody): Promise<OAuthExchangeResponse> {
-  const exchanged = await request({
-    method: "POST",
-    path: "/oauth/exchange/",
-    body,
-    schema: OAuthExchangeResponseSchema,
-    skipRefresh: true
-  });
-  markSessionPresent();
-  return exchanged;
+export function exchangeOAuthCode(body: OAuthExchangeBody): Promise<OAuthExchangeResponse> {
+  return signIn(
+    () => call({ method: "POST", path: "/oauth/exchange/", body, schema: OAuthExchangeResponseSchema }, null),
+    (exchanged) => exchanged.access_token
+  );
 }
 
 /**
@@ -95,20 +91,14 @@ export function getGoogleLoginUrl(params: { redirect_target: string; code_challe
  * supported backend serves; from fa-auth-m8 2.5.0 on it accepts the code of
  * any provider (a deprecated alias of `exchangeOAuthCode`).
  */
-export async function exchangeGoogleCode(body: OAuthExchangeBody): Promise<GoogleExchangeResponse> {
-  const exchanged = await request({
-    method: "POST",
-    path: "/google-api/exchange/",
-    body,
-    schema: GoogleExchangeResponseSchema,
-    skipRefresh: true
-  });
-  // A completed exchange establishes this browser's session. Recorded here
-  // rather than in a callback view because a consumer may complete the flow
-  // with its own UI on this wrapper (fa-ui-m8 does) and then hard-navigate,
-  // never touching `AuthProvider.login`; without this, a hint left by an
-  // earlier refused refresh would make the destination page skip its
-  // bootstrap and render a freshly signed-in user as signed out.
-  markSessionPresent();
-  return exchanged;
+export function exchangeGoogleCode(body: OAuthExchangeBody): Promise<GoogleExchangeResponse> {
+  // A completed exchange establishes this browser's session; `signIn` records
+  // it (token, session hint, identity change) here rather than in a callback
+  // view, because a consumer may complete the flow with its own UI on this
+  // wrapper (fa-ui-m8 does) and then hard-navigate, never touching
+  // `AuthProvider.login`.
+  return signIn(
+    () => call({ method: "POST", path: "/google-api/exchange/", body, schema: GoogleExchangeResponseSchema }, null),
+    (exchanged) => exchanged.access_token
+  );
 }

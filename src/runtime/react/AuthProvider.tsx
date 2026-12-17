@@ -5,10 +5,10 @@ import { login as apiLogin, logout as apiLogout, refreshToken } from "../api/aut
 import { getProfile } from "../api/profile.js";
 import { AUTH_REVOCATION_EVENT, type AuthRevocationDetail } from "../authEvents.js";
 import { ApiError } from "../errors.js";
-import { authKeys } from "../queryKeys.js";
+import { authKeys, authKeysFor } from "../queryKeys.js";
 import type { UserPublic } from "../schemas.js";
 import { isSessionKnownAbsent, markSessionAbsent, markSessionPresent } from "../sessionHint.js";
-import { runRefresh, setToken } from "../tokenStore.js";
+import { currentEpoch, identityAbortError, identityScope, isAbortError, isCurrentEpoch, onIdentityChange, type IdentityChange } from "../tokenStore.js";
 import { AuthQueryProvider } from "./AuthQueryProvider.js";
 
 export type AuthContextValue = {
@@ -24,16 +24,24 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 const AUTH_SESSION_EVENT = "fa-auth-m8:session";
 const BOOTSTRAP_FAILURE_COOLDOWN_MS = 30_000;
 
-type AuthSessionEvent = CustomEvent<{ user: UserPublic | null }>;
+// `epoch` is the identity epoch the profile belongs to: a provider ignores an
+// event of an older one (`U0` (4)).
+type AuthSessionEvent = CustomEvent<{ user: UserPublic | null; epoch: number }>;
 type AuthRevocationEvent = CustomEvent<AuthRevocationDetail>;
 
 let bootstrapSessionPromise: Promise<UserPublic | null> | null = null;
 let bootstrapFailureUntil = 0;
 
-function emitAuthSession(user: UserPublic | null) {
+function emitAuthSession(user: UserPublic | null, epoch: number) {
   /* v8 ignore next -- SSR guard: only reachable if this module runs outside a browser, which the jsdom test environment cannot simulate without corrupting the DOM globals it also depends on (see client.ts's analogous guard, tested via a separate non-jsdom file instead) */
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent(AUTH_SESSION_EVENT, { detail: { user } }));
+  window.dispatchEvent(new CustomEvent(AUTH_SESSION_EVENT, { detail: { user, epoch } }));
+}
+
+/** Reject with an abort when the identity moved past `epoch` while `value` was loading. */
+function currentOrAbort<T>(epoch: number, value: T): T {
+  if (!isCurrentEpoch(epoch)) throw identityAbortError();
+  return value;
 }
 
 function bootstrapSession(): Promise<UserPublic | null> {
@@ -46,25 +54,23 @@ function bootstrapSession(): Promise<UserPublic | null> {
   if (isSessionKnownAbsent()) return Promise.resolve(null);
 
   if (!bootstrapSessionPromise) {
-    // Routed through the shared `runRefresh` guard so a page mounting this
-    // bootstrap alongside client.ts's own 401-triggered refresh (over one
-    // expired token) issues at most one rotation, not two: whichever call
-    // reaches `runRefresh` first performs the request, the other piggybacks
-    // on its result. `refreshToken()` keeps its own single-flight guard for
-    // callers that use it directly; nesting it under `runRefresh` here only
-    // adds the cross-path coordination `runRefresh` exists for.
-    bootstrapSessionPromise = runRefresh(() => refreshToken().then((token) => token.access_token))
-      .then((accessToken) => {
-        setToken(accessToken);
-        return getProfile();
-      })
+    // `refreshToken()` is the runtime's one refresh single-flight, shared with
+    // the client's own 401-triggered refresh and the browser adapter, so a
+    // page mounting this bootstrap beside them issues one rotation, not two.
+    const epoch = currentEpoch();
+    bootstrapSessionPromise = refreshToken()
+      .then(() => getProfile())
+      .then((profile) => currentOrAbort(epoch, profile))
       .then((profile) => {
         bootstrapFailureUntil = 0;
         markSessionPresent();
-        emitAuthSession(profile);
+        emitAuthSession(profile, epoch);
         return profile;
       })
       .catch((err) => {
+        // A transition superseded this bootstrap; the transition itself
+        // tells every provider what to show.
+        if (isAbortError(err)) throw err;
         bootstrapFailureUntil = Date.now() + BOOTSTRAP_FAILURE_COOLDOWN_MS;
         // Only a 401 proves there is no session. A 500, a timeout or an
         // offline load says nothing about the cookie, and the hint has no
@@ -106,19 +112,43 @@ function AuthProviderInner({ children, bootstrap }: { children: ReactNode; boots
   // answer this provider already has. Every place that learns the true
   // profile - bootstrap, login, reload, the cross-provider session event,
   // revocation - routes through this so `useProfile()` reads it as already
-  // fresh instead of refetching.
+  // fresh instead of refetching. The entry is the held identity's own (`U0`
+  // (3)), the same key `useProfile()` reads.
   const applyUser = useCallback(
     (profile: UserPublic | null) => {
       setUser(profile);
-      queryClient.setQueryData(authKeys.profile(), profile);
+      queryClient.setQueryData(authKeysFor(identityScope()).profile(), profile);
     },
     [queryClient]
   );
 
+  // One profile read per identity: `reload()`, `login()` and an identity
+  // change share an in-flight fetch of the identity's profile entry.
+  const fetchProfile = useCallback(
+    () => queryClient.fetchQuery({ queryKey: authKeysFor(identityScope()).profile(), queryFn: getProfile }),
+    [queryClient]
+  );
+
+  const reload = useCallback(async () => {
+    const epoch = currentEpoch();
+    try {
+      const profile = currentOrAbort(epoch, await fetchProfile());
+      applyUser(profile);
+      setError(null);
+      return profile;
+    } catch (err) {
+      if (isAbortError(err)) return null;
+      applyUser(null);
+      setError(err);
+      return null;
+    }
+  }, [applyUser, fetchProfile]);
+
   useEffect(() => {
     const onSession = (event: Event) => {
-      const nextUser = (event as AuthSessionEvent).detail?.user ?? null;
-      applyUser(nextUser);
+      const detail = (event as AuthSessionEvent).detail;
+      if (!detail || !isCurrentEpoch(detail.epoch)) return;
+      applyUser(detail.user ?? null);
       setError(null);
       setLoading(false);
     };
@@ -129,18 +159,34 @@ function AuthProviderInner({ children, bootstrap }: { children: ReactNode; boots
     };
   }, [applyUser]);
 
-  const reload = useCallback(async () => {
-    try {
-      const profile = await getProfile();
-      applyUser(profile);
+  // `U0` (3)/(4): on every identity transition, nothing of the previous
+  // identity survives in this provider or its query cache. In-flight auth
+  // queries are cancelled and every auth entry is removed before the new
+  // identity's state is shown.
+  useEffect(() => {
+    const onChange = ({ reason }: IdentityChange) => {
+      void queryClient.cancelQueries({ queryKey: authKeys.all() });
+      queryClient.removeQueries({ queryKey: authKeys.all() });
       setError(null);
-      return profile;
-    } catch (err) {
-      applyUser(null);
-      setError(err);
-      return null;
-    }
-  }, [applyUser]);
+      if (reason === "logout" || reason === "signed-out") {
+        setUser(null);
+        setLoading(false);
+        return;
+      }
+      setUser(null);
+      setLoading(true);
+      // A login or a refresh that returned another subject holds the new
+      // token: read its profile. Another context's transition dropped this
+      // context's token: resolve the identity again through the bootstrap's
+      // coordinated refresh (the new user, or signed out).
+      const resolve = reason === "remote" ? bootstrapSession().catch(() => null) : reload();
+      void resolve.then((profile) => {
+        if (reason === "remote" && profile) applyUser(profile);
+        setLoading(false);
+      });
+    };
+    return onIdentityChange(onChange);
+  }, [applyUser, queryClient, reload]);
 
   useEffect(() => {
     if (!bootstrap) return;
@@ -154,7 +200,7 @@ function AuthProviderInner({ children, bootstrap }: { children: ReactNode; boots
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && !isAbortError(err)) {
           applyUser(null);
           setError(err);
         }
@@ -191,22 +237,24 @@ function AuthProviderInner({ children, bootstrap }: { children: ReactNode; boots
   }, [reload, user?.id]);
 
   const login = useCallback(async (username: string, password: string) => {
-    // `apiLogin` / `apiLogout` own the session hint (see sessionHint.ts), so
-    // it is deliberately not written again here.
+    // `apiLogin` / `apiLogout` own the session hint and the identity
+    // transition (see session.ts), so neither is repeated here.
     await apiLogin(username, password);
-    const profile = await getProfile();
+    const epoch = currentEpoch();
+    const profile = currentOrAbort(epoch, await fetchProfile());
     bootstrapFailureUntil = 0;
     applyUser(profile);
     setError(null);
-    emitAuthSession(profile);
+    setLoading(false);
+    emitAuthSession(profile, epoch);
     return profile;
-  }, [applyUser]);
+  }, [applyUser, fetchProfile]);
 
   const logout = useCallback(async () => {
+    // The transition clears every provider of this window (and, through the
+    // identity channel, of the other tabs).
     await apiLogout();
-    applyUser(null);
-    emitAuthSession(null);
-  }, [applyUser]);
+  }, []);
 
   const value = useMemo<AuthContextValue>(() => ({ user, loading, error, login, logout, reload }), [user, loading, error, login, logout, reload]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

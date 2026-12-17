@@ -2,13 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { getAuditLog, purgeApiKeys, purgeAuditLog } from "../api/security.js";
 import { refetchOrThrow } from "./queryHelpers.js";
-import { authKeys } from "../queryKeys.js";
+import { useAuthKeys } from "./useAuthKeys.js";
 import type { PrivilegedActionAuditPublic, PurgeRequest } from "../schemas.js";
 
 // Admin-tier read (AA-14): gate with `hasMinimumRole(role, "admin")`, not the
 // superuser predicate — the own-rows/all-rows split is decided server-side
 // from the authenticated principal and is never sent by this client.
 export function useAuditLog(params: { skip?: number; limit?: number } = {}, load = true) {
+  const authKeys = useAuthKeys();
   const auditLogQuery = useQuery({
     queryKey: authKeys.auditLog(params),
     queryFn: () => getAuditLog(params),
@@ -42,6 +43,7 @@ export function useAuditLog(params: { skip?: number; limit?: number } = {}, load
 // such interpretation itself; it only invalidates the affected list on a
 // confirmed success.
 export function useSecurityPurges() {
+  const authKeys = useAuthKeys();
   const queryClient = useQueryClient();
 
   const purgeAuditLogMutation = useMutation({

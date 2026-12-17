@@ -34,10 +34,16 @@ import { useProfile } from "../src/runtime/hooks/useProfile.js";
 import { useAuditLog, useSecurityPurges } from "../src/runtime/hooks/useSecurity.js";
 import { useSessions } from "../src/runtime/hooks/useSessions.js";
 import { useUsers } from "../src/runtime/hooks/useUsers.js";
-import { authKeys } from "../src/runtime/queryKeys.js";
+import { useAuthKeys } from "../src/runtime/hooks/useAuthKeys.js";
+import { renderToString } from "react-dom/server";
+import { authKeysFor } from "../src/runtime/queryKeys.js";
 import { getAuthConfig, resetAuthConfig } from "../src/runtime/config.js";
 import { ApiError, UnauthenticatedError } from "../src/runtime/errors.js";
-import { runRefresh } from "../src/runtime/tokenStore.js";
+import { announceIdentityChange, bumpEpoch, resetIdentityCoordinator } from "../src/runtime/tokenStore.js";
+
+// No token is held in these tests (`api/auth` is mocked), so every hook reads
+// the anonymous identity's keys.
+const authKeys = authKeysFor("anonymous");
 
 const user = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -118,8 +124,19 @@ beforeEach(() => {
   resetAuthConfig();
   vi.clearAllMocks();
   localStorage.clear();
-  authApi.login.mockResolvedValue({ access_token: "token", token_type: "bearer" });
-  authApi.logout.mockResolvedValue({ message: "bye" });
+  resetIdentityCoordinator();
+  // The real wrappers announce their identity transition (session.ts); the
+  // mocks do the same, so the provider reacts as it does in a browser.
+  authApi.login.mockImplementation(async () => {
+    bumpEpoch();
+    announceIdentityChange("login", false);
+    return { access_token: "token", token_type: "bearer" };
+  });
+  authApi.logout.mockImplementation(async () => {
+    bumpEpoch();
+    announceIdentityChange("logout", false);
+    return { message: "bye" };
+  });
   authApi.refreshToken.mockResolvedValue({ access_token: "token", token_type: "bearer" });
   profileApi.getProfile.mockResolvedValue(user);
   profileApi.updateProfile.mockResolvedValue({ success: true, user });
@@ -357,14 +374,13 @@ describe("AuthProvider and guards", () => {
     view.unmount();
   });
 
-  it("coordinates the bootstrap refresh with client.ts's own refresh guard over one expired token", async () => {
-    // W3.1: the bootstrap call and client.ts's 401-triggered refresh (both
-    // exercising `runRefresh` in tokenStore.ts) must resolve to a single
-    // in-flight rotation, not two independent ones racing the same token.
-    let resolveRefresh: (token: string) => void = () => {};
-    authApi.refreshToken.mockImplementationOnce(
-      () => new Promise((resolve) => { resolveRefresh = (token) => resolve({ access_token: token, token_type: "bearer" }); })
-    );
+  it("never applies a bootstrap profile that a later transition superseded (U0 (4))", async () => {
+    // A's bootstrap is held; a logout lands meanwhile, then A's profile is
+    // released. Neither this provider nor a second one may show A.
+    let releaseProfile: (profile: typeof user) => void = () => {};
+    profileApi.getProfile.mockImplementationOnce(() => new Promise((resolve) => { releaseProfile = resolve; }));
+    const sessionEvents: unknown[] = [];
+    window.addEventListener("fa-auth-m8:session", (event) => sessionEvents.push((event as CustomEvent).detail));
 
     let auth: ReturnType<typeof useAuth> | undefined;
     function Probe() {
@@ -372,18 +388,138 @@ describe("AuthProvider and guards", () => {
       return null;
     }
     const view = render(<AuthProvider><Probe /></AuthProvider>);
+    await flush();
+    expect(auth!.loading).toBe(true);
 
-    // A second, concurrent caller of the same guard - standing in for
-    // client.ts's own 401 path - must piggyback on the bootstrap's in-flight
-    // rotation rather than starting a second one.
-    const concurrentRefresh = runRefresh(() => { throw new Error("must not run a second refresher while one is in flight"); });
+    await act(async () => { await auth!.logout(); });
+    await act(async () => { releaseProfile(user); });
+    await flush();
 
-    await act(async () => { resolveRefresh("rotated-token"); });
+    expect(auth!.user).toBeNull();
+    expect(auth!.loading).toBe(false);
+    expect(auth!.error).toBeNull();
+    expect(sessionEvents).toEqual([]);
+    view.unmount();
+  });
+
+  it("clears every identity's cached data on a transition, then resolves the new identity (U0 (3))", async () => {
+    const client = createTestQueryClient();
+    let auth: ReturnType<typeof useAuth> | undefined;
+    function Probe() {
+      auth = useAuth();
+      return null;
+    }
+    const view = render(<AuthQueryProvider client={client}><AuthProvider><Probe /></AuthProvider></AuthQueryProvider>);
+    await waitFor(() => expect(auth!.user?.email).toBe("ada@example.com"));
+
+    // A's private data, under A's key and under a stale key alike.
+    client.setQueryData(authKeysFor(user.id).sessions(), { data: ["A's session"], count: 1 });
+    client.setQueryData(authKeysFor("anonymous").apiKeys(), ["A's key"]);
+
+    // Another tab signed in as B: this context's identity is resolved again.
+    const userB = { ...user, id: "22222222-2222-4222-8222-222222222222", email: "bob@example.com" };
+    profileApi.getProfile.mockResolvedValue(userB);
+    await act(async () => {
+      bumpEpoch();
+      announceIdentityChange("remote", false);
+    });
+    expect(client.getQueryData(authKeysFor(user.id).sessions())).toBeUndefined();
+    expect(client.getQueryData(authKeysFor("anonymous").apiKeys())).toBeUndefined();
+    await waitFor(() => expect(auth!.user?.email).toBe("bob@example.com"));
+    expect(auth!.loading).toBe(false);
+
+    // A refresh returned another subject: its profile is read again.
+    profileApi.getProfile.mockResolvedValue(user);
+    await act(async () => {
+      bumpEpoch();
+      announceIdentityChange("subject", false);
+    });
+    await waitFor(() => expect(auth!.user?.email).toBe("ada@example.com"));
+
+    // Another tab signed out: it recorded "no session" in the shared storage,
+    // so this context's bootstrap resolves to signed out without a refresh.
+    localStorage.setItem("fa-auth-m8:no-session", "1");
+    authApi.refreshToken.mockClear();
+    await act(async () => {
+      bumpEpoch();
+      announceIdentityChange("remote", false);
+    });
     await waitFor(() => expect(auth!.loading).toBe(false));
+    expect(auth!.user).toBeNull();
+    expect(authApi.refreshToken).not.toHaveBeenCalled();
 
-    expect(authApi.refreshToken).toHaveBeenCalledTimes(1);
-    await expect(concurrentRefresh).resolves.toBe("rotated-token");
+    // A remote transition whose own bootstrap a later one supersedes (an
+    // abort, which arms no cooldown) also ends signed out.
+    localStorage.clear();
+    authApi.refreshToken.mockRejectedValueOnce(new DOMException("superseded", "AbortError"));
+    await act(async () => {
+      bumpEpoch();
+      announceIdentityChange("remote", false);
+    });
+    await waitFor(() => expect(auth!.loading).toBe(false));
+    expect(auth!.user).toBeNull();
+    expect(auth!.error).toBeNull();
+
+    // The service refused this context's credentials.
+    await act(async () => { await auth!.reload(); });
+    await act(async () => {
+      bumpEpoch();
+      announceIdentityChange("signed-out", false);
+    });
+    expect(auth!.user).toBeNull();
+    view.unmount();
+  });
+
+  it("drops a reload whose identity moved while the profile loaded", async () => {
+    let auth: ReturnType<typeof useAuth> | undefined;
+    function Probe() {
+      auth = useAuth();
+      return null;
+    }
+    const view = render(<AuthProvider bootstrap={false}><Probe /></AuthProvider>);
+    let releaseProfile: (profile: typeof user) => void = () => {};
+    profileApi.getProfile.mockImplementationOnce(() => new Promise((resolve) => { releaseProfile = resolve; }));
+    let reloaded: Promise<unknown> = Promise.resolve();
+    act(() => { reloaded = auth!.reload(); });
+    bumpEpoch();
+    await act(async () => { releaseProfile(user); });
+    await expect(reloaded).resolves.toBeNull();
+    expect(auth!.user).toBeNull();
+    expect(auth!.error).toBeNull();
+    view.unmount();
+  });
+
+  it("applies a current session event, and reads a missing user as signed out", async () => {
+    let auth: ReturnType<typeof useAuth> | undefined;
+    function Probe() {
+      auth = useAuth();
+      return null;
+    }
+    const view = render(<AuthProvider bootstrap={false}><Probe /></AuthProvider>);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("fa-auth-m8:session", { detail: { user, epoch: 0 } }));
+    });
     expect(auth!.user?.email).toBe("ada@example.com");
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("fa-auth-m8:session", { detail: { epoch: 0 } }));
+    });
+    expect(auth!.user).toBeNull();
+    view.unmount();
+  });
+
+  it("ignores a session event of an older identity epoch", async () => {
+    let auth: ReturnType<typeof useAuth> | undefined;
+    function Probe() {
+      auth = useAuth();
+      return null;
+    }
+    const view = render(<AuthProvider bootstrap={false}><Probe /></AuthProvider>);
+    await act(async () => { await auth!.logout(); });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("fa-auth-m8:session", { detail: { user, epoch: 0 } }));
+      window.dispatchEvent(new CustomEvent("fa-auth-m8:session"));
+    });
+    expect(auth!.user).toBeNull();
     view.unmount();
   });
 
@@ -642,6 +778,16 @@ describe("RequireRole minimum-role mode", () => {
 });
 
 describe("hooks", () => {
+  it("reads the anonymous identity's keys while rendering on the server", () => {
+    let keys: ReturnType<typeof useAuthKeys> | undefined;
+    function Probe() {
+      keys = useAuthKeys();
+      return null;
+    }
+    renderToString(<Probe />);
+    expect(keys!.all()).toEqual(["auth", "anonymous"]);
+  });
+
   it("covers profile hook success and error paths", async () => {
     let hook: ReturnType<typeof useProfile>;
     const client = createTestQueryClient();
@@ -993,6 +1139,27 @@ describe("default UI", () => {
     expect(view.container.textContent).toContain("Unable to complete OAuth sign in");
     expect(view.container.querySelector(".fa-auth-panel [role='alert']")).not.toBeNull();
     view.unmount();
+  });
+
+  it("completes from the fragment and shows one generic message on a refusal (U0 (2))", async () => {
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    window.location = { href: "https://app.test/auth/callback#auth_code=frag", assign: vi.fn() } as unknown as Location & string;
+    let view = render(<CallbackView />);
+    await flush();
+    expect(oauthApi.exchangeGoogleCode).toHaveBeenCalledWith({ code: "frag", code_verifier: "verifier" });
+    expect(replaceState).toHaveBeenCalledWith(window.history.state, "", "/auth/callback");
+    view.unmount();
+
+    oauthApi.exchangeGoogleCode.mockClear();
+    oauthApi.takePkceVerifier.mockClear();
+    window.location = { href: "https://app.test/auth/callback#auth_error=google_signin_failed", assign: vi.fn() } as unknown as Location & string;
+    view = render(<CallbackView />);
+    await flush();
+    expect(view.container.querySelector("[role='alert']")?.textContent).toBe("Sign in was refused. Try again, or use another sign-in method.");
+    expect(view.container.textContent).not.toContain("google_signin_failed");
+    expect(oauthApi.exchangeGoogleCode).not.toHaveBeenCalled();
+    view.unmount();
+    replaceState.mockRestore();
   });
 
   it("renders signup placeholder", () => {
