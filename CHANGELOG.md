@@ -20,6 +20,14 @@ this package's own surface: a backend contract repoint is always a major.
   `GET /meta` (`[]` before `2.5.0`); `ServiceMetaSchema` gains an optional
   `oauth_providers`. These need `fa-auth-m8` `2.5.0`.
 - `ProviderIdSchema`, `PROVIDER_ID_PATTERN` and `BUILTIN_AUTH_PROVIDERS`.
+- **Email re-authentication (`U0`, for `fa-auth-m8` `2.4.0`).**
+  `UserUpdateMeSchema` accepts an optional `current_password`, so the
+  headless `updateProfile` can change the email of a password account again.
+  The server's refusals reject with an `EmailChangeError` (a subclass of
+  `ApiError`) whose `reason` is `current_password_required`,
+  `incorrect_password` or `not_allowed` (an OAuth account). A successful
+  change revokes every session, this one included. Older backends ignore
+  the field.
 
 ### Changed
 
@@ -36,6 +44,49 @@ this package's own surface: a backend contract repoint is always a major.
   `useGoogleLogin` keep the `/google-api/` paths, which every supported
   backend serves (deprecated aliases from `2.5.0`, where the exchange alias
   accepts any provider's code).
+- **Identity transitions are serialized (`U0`).** A login, an OAuth
+  exchange, a logout, a refused refresh and another tab's sign-in each start
+  a new identity epoch. A request of the previous identity is aborted and
+  rejects with a `DOMException` named `AbortError`; its answer is never
+  applied, cleared on, refreshed for or retried as the new user (it used to
+  be). Refresh, login, OAuth exchange and logout run one at a time, under
+  the Web Locks API across tabs where the browser has it, and share one
+  refresh. A login first ends the session this context holds. Transitions
+  are announced to the other tabs (`BroadcastChannel`, or a `storage`
+  event) with a random id only. Without Web Locks, a refresh that returns
+  another user is never adopted: both sessions are ended and the context
+  signs out. The OAuth exchanges now also hold the access token they
+  return.
+- **The query cache follows the user (`U0`).** `AuthProvider` cancels and
+  removes every `auth` query on each transition, and the hooks key private
+  data by the user id, so user B never sees user A's sessions, API keys,
+  dashboard or admin data.
+- **The starter OAuth callback reads the fragment (`U0`).** `CallbackView`
+  reads `#auth_code` and `#auth_error` (what every `fa-auth-m8` version
+  sends), shows one generic message on a refusal, and removes the code from
+  the address bar before any request. The `?code=` and `?auth_code=` query
+  forms are **deprecated**, still read, and will be removed only in a
+  release that announces it. Before this, the starter callback could not
+  complete a Google sign-in against any backend.
+
+### Fixed
+
+- **Google sign-in of an account without an avatar (`S1FA`, `N131`).**
+  `fa-auth-m8` up to `2.4.0` sends `"avatar": ""` (and `"name": ""`) in the
+  exchange for an account without them, and the exchange schema refused the
+  empty avatar as an invalid URL: every first Google sign-in failed in the
+  host. The exported `emptyStringAsNull(schema)` reads an empty or
+  whitespace-only string as `null`; the exchange schemas use it for `name`
+  and `avatar` (now bounded at 255 characters, like the user schemas). A
+  non-empty avatar that is not a URL is still refused.
+- **`logout()` ends the session at the server (#50).** On a page that had
+  just loaded, no access token was in memory yet: the logout went out
+  without a bearer, `fa-auth-m8` answered `401`, and the session stayed
+  live while the browser looked signed out. `logout()` now refreshes first
+  when it holds no token or its token has expired, and sends the logout
+  with the fresh one. When the service has no session either, it clears the
+  local state and rejects with an `UnauthenticatedError`; the starter
+  logout page then navigates to the login page.
 
 ## 2.7.5
 

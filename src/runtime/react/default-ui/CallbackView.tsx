@@ -1,24 +1,32 @@
 import { useEffect, useState } from "react";
 import { exchangeGoogleCode, takePkceVerifier } from "../../api/oauth.js";
 import { AuthErrorBoundary } from "../AuthErrorBoundary.js";
+import { readOAuthCallback } from "../../oauthCallback.js";
 
 type CallbackState = {
   message: string;
   role: "alert" | "status";
 };
 
+const REFUSED = "Sign in was refused. Try again, or use another sign-in method.";
+
 export function CallbackView() {
   const [state, setState] = useState<CallbackState>({ message: "Completing sign in", role: "status" });
 
   useEffect(() => {
-    const url = new URL(window.location.href);
-    const code = url.searchParams.get("code");
+    // First statement: the code leaves the address bar (and so history and
+    // `Referer`) before any request or render (`U0` (2)).
+    const callback = readOAuthCallback(window);
+    if (callback.error) {
+      setState({ message: REFUSED, role: "alert" });
+      return;
+    }
     const verifier = takePkceVerifier();
-    if (!code || !verifier) {
+    if (!callback.code || !verifier) {
       setState({ message: "OAuth callback is missing required state.", role: "alert" });
       return;
     }
-    exchangeGoogleCode({ code, code_verifier: verifier })
+    exchangeGoogleCode({ code: callback.code, code_verifier: verifier })
       .then(() => {
         window.location.assign("../user/account");
       })

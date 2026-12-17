@@ -2,12 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { getCurrentSession, listSessions, revokeSession } from "../api/sessions.js";
 import { refetchOrThrow } from "./queryHelpers.js";
-import { authKeys } from "../queryKeys.js";
+import { useAuthKeys } from "./useAuthKeys.js";
 import type { ClientSessionPublic, ClientSessionsPublic } from "../schemas.js";
 
-const currentSessionKey = [...authKeys.sessions(), "current"] as const;
-
 export function useSessions(load = true) {
+  const authKeys = useAuthKeys();
   const queryClient = useQueryClient();
   const sessionsQuery = useQuery({
     queryKey: authKeys.sessions(),
@@ -16,7 +15,7 @@ export function useSessions(load = true) {
     staleTime: 30_000
   });
   const currentQuery = useQuery({
-    queryKey: currentSessionKey,
+    queryKey: [...authKeys.sessions(), "current"],
     queryFn: getCurrentSession,
     enabled: false,
     staleTime: 30_000

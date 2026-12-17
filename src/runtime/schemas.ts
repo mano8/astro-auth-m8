@@ -130,8 +130,15 @@ export const UserUpdateSchema = z.object({
 });
 export type UserUpdate = z.infer<typeof UserUpdateSchema>;
 
+/**
+ * `PATCH /profile/update/me/`. From `fa-auth-m8` `2.4.0` an email change needs
+ * `current_password` for a password account and is refused for an OAuth one
+ * (`EmailChangeError`); an applied change revokes every session, this one
+ * included, so the user signs in again. Older backends ignore the field.
+ */
 export const UserUpdateMeSchema = z.object({
   email: z.string().email().max(255).nullable().optional(),
+  current_password: z.string().min(8).max(128).optional(),
   full_name: z.string().max(100).nullable().optional(),
   avatar: z.string().max(255).url().nullable().optional()
 }).strict();

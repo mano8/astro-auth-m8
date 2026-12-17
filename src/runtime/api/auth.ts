@@ -1,63 +1,47 @@
 import { request } from "../client.js";
-import { ResponseMessageSchema, TokenSchema, UserPublicSchema, type ResponseMessage, type Token, type UserPublic } from "../schemas.js";
-import { markSessionAbsent, markSessionPresent } from "../sessionHint.js";
-import { clearToken, setToken } from "../tokenStore.js";
+import { refreshSession, signIn, signOut } from "../session.js";
+import { TokenSchema, UserPublicSchema, type ResponseMessage, type Token, type UserPublic } from "../schemas.js";
+import { call } from "../http.js";
 
-let refreshTokenPromise: Promise<Token> | null = null;
-
-export async function login(username: string, password: string): Promise<Token> {
-  const token = await request({
-    method: "POST",
-    path: "/login/access-token",
-    form: { username, password },
-    schema: TokenSchema,
-    skipRefresh: true
-  });
-  setToken(token.access_token);
-  // Beside `setToken` on purpose: this is where a session starts existing for
-  // this browser, whoever called it. A host with its own sign-in UI built on
-  // these wrappers gets the same bookkeeping as `AuthProvider.login`.
-  markSessionPresent();
-  return token;
+/**
+ * Password login, as an identity transition (`U0` (4)): it ends the session
+ * this context holds first, waits for every earlier cookie-changing request,
+ * and its token is applied only if no later transition started meanwhile.
+ */
+export function login(username: string, password: string): Promise<Token> {
+  return signIn(
+    () =>
+      call(
+        {
+          method: "POST",
+          path: "/login/access-token",
+          form: { username, password },
+          schema: TokenSchema
+        },
+        null
+      ),
+    (token) => token.access_token
+  );
 }
 
-export async function refreshToken(): Promise<Token> {
-  if (!refreshTokenPromise) {
-    refreshTokenPromise = request({
-      method: "POST",
-      path: "/login/refresh-token/",
-      schema: TokenSchema,
-      skipRefresh: true
-    })
-      .then((token) => {
-        setToken(token.access_token);
-        // A refresh the service honoured proves the cookie is still good -
-        // including one issued by a sibling plugin through
-        // `installFaAuthBrowserAdapter`, which is the only auth call some of
-        // them ever make. Clearing here lets any of those recover a hint left
-        // by an earlier refusal.
-        markSessionPresent();
-        return token;
-      })
-      .finally(() => {
-        refreshTokenPromise = null;
-      });
-  }
-
-  return refreshTokenPromise;
+/**
+ * Rotate the refresh cookie for a new access token. One refresh is shared by
+ * every caller of the same identity: this, the client's `401` retry, the
+ * provider bootstrap and the browser adapter.
+ */
+export function refreshToken(): Promise<Token> {
+  return refreshSession();
 }
 
-export async function logout(): Promise<ResponseMessage> {
-  const message = await request({
-    method: "POST",
-    path: "/login/logout/",
-    schema: ResponseMessageSchema,
-    auth: true,
-    skipRefresh: true
-  });
-  clearToken();
-  markSessionAbsent();
-  return message;
+/**
+ * End this browser's session at the server, then locally. It always sends a
+ * bearer the service accepts: with no access token in memory (a page that has
+ * just loaded) or an expired one, the cookie is refreshed first (`#50`). When
+ * the service has no session either, it rejects with an
+ * `UnauthenticatedError` after clearing the local state.
+ */
+export function logout(): Promise<ResponseMessage> {
+  return signOut();
 }
 
 export function testToken(): Promise<UserPublic> {

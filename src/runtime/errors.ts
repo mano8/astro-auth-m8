@@ -43,6 +43,41 @@ export class UnauthenticatedError extends ApiError {
   }
 }
 
+export type EmailChangeRefusal = "current_password_required" | "incorrect_password" | "not_allowed";
+
+/**
+ * An email change `fa-auth-m8` (`>=2.4.0`) refused: `current_password` was
+ * missing (`400`) or wrong (`400`), or the account signs in with an OAuth
+ * provider, whose email cannot change (`403`). A subclass of `ApiError`, so
+ * code that handles `ApiError` keeps working.
+ */
+export class EmailChangeError extends ApiError {
+  readonly reason: EmailChangeRefusal;
+
+  constructor(status: number, detail: unknown, reason: EmailChangeRefusal) {
+    super(status, detail);
+    this.name = "EmailChangeError";
+    this.reason = reason;
+  }
+}
+
+const EMAIL_CHANGE_400_REASONS = new Map<string, EmailChangeRefusal>([
+  ["current_password is required to change the email", "current_password_required"],
+  ["Incorrect password", "incorrect_password"]
+]);
+
+/**
+ * Type the refusal of an email change; any other error is returned as it was.
+ * The `400` details are matched exactly, so an unrelated `400` (a malformed
+ * email) stays a plain `ApiError`.
+ */
+export function emailChangeError(error: unknown): unknown {
+  if (!(error instanceof ApiError) || error instanceof UnauthenticatedError) return error;
+  if (error.status === 403) return new EmailChangeError(403, error.detail, "not_allowed");
+  const reason = error.status === 400 && typeof error.detail === "string" ? EMAIL_CHANGE_400_REASONS.get(error.detail) : undefined;
+  return reason ? new EmailChangeError(400, error.detail, reason) : error;
+}
+
 export function normalizeFastApiError(payload: unknown): unknown {
   const parsed = ApiErrorBody.safeParse(payload);
   return parsed.success ? parsed.data.detail : payload;

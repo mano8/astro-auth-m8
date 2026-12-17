@@ -2,10 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { getGlobalActivity, getUserActivity } from "../api/dashboard.js";
 import { refetchOrThrow } from "./queryHelpers.js";
-import { authKeys } from "../queryKeys.js";
+import { useAuthKeys } from "./useAuthKeys.js";
 import type { UsersActivity } from "../schemas.js";
 
 export function useDashboard(scope: "me" | "global" = "me", load = true) {
+  const authKeys = useAuthKeys();
   const activityQuery = useQuery({
     queryKey: authKeys.dashboard(scope),
     queryFn: () => scope === "global" ? getGlobalActivity() : getUserActivity(),

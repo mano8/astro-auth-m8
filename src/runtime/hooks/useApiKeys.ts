@@ -2,10 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import { adminListUserApiKeys, adminRevokeApiKey, createApiKey, listApiKeys, revokeApiKey } from "../api/apiKeys.js";
 import { refetchOrThrow } from "./queryHelpers.js";
-import { authKeys } from "../queryKeys.js";
+import { useAuthKeys } from "./useAuthKeys.js";
 import type { ApiKeyAdminPublic, ApiKeyCreate, ApiKeyCreated, ApiKeyPublic } from "../schemas.js";
 
 export function useApiKeys(load = true) {
+  const authKeys = useAuthKeys();
   const queryClient = useQueryClient();
   const [createdKey, setCreatedKey] = useState<ApiKeyCreated | null>(null);
   const apiKeysQuery = useQuery({
@@ -60,6 +61,7 @@ export function useApiKeys(load = true) {
 // Metadata only — never the raw or hashed key — and there is no create/edit
 // path here, unlike the owner-scoped `useApiKeys` above.
 export function useAdminApiKeys(userId: string, load = true) {
+  const authKeys = useAuthKeys();
   const queryClient = useQueryClient();
   const adminKeysQuery = useQuery({
     queryKey: authKeys.adminApiKeys(userId),

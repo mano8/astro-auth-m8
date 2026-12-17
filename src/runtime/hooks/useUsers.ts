@@ -3,10 +3,11 @@ import { useCallback } from "react";
 import { createUser, deleteUser, getUser, listUsers, signupUser, updateUser } from "../api/users.js";
 import { refetchOrThrow } from "./queryHelpers.js";
 import { emitAuthRevocation } from "../authEvents.js";
-import { authKeys } from "../queryKeys.js";
+import { useAuthKeys } from "./useAuthKeys.js";
 import type { UserAuthorizationUpdate, UserCreate, UserRegister, UserUpdate, UsersPublic } from "../schemas.js";
 
 export function useUsers(load = true) {
+  const authKeys = useAuthKeys();
   const queryClient = useQueryClient();
   const usersQuery = useQuery({
     queryKey: authKeys.users(),
@@ -83,7 +84,7 @@ export function useUsers(load = true) {
     queryKey: authKeys.user(id),
     queryFn: () => getUser(id),
     staleTime: 30_000
-  }), [queryClient]);
+  }), [authKeys, queryClient]);
   const update = useCallback((id: string, body: UserUpdate): Promise<UserAuthorizationUpdate> => updateUserAsync({ id, body }), [updateUserAsync]);
   const remove = useCallback((id: string) => removeUserAsync(id), [removeUserAsync]);
 

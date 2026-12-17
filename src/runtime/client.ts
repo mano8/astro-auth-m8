@@ -1,124 +1,79 @@
-import { z } from "zod";
-import { getAuthConfig } from "./config.js";
-import { ApiError, normalizeFastApiError, UnauthenticatedError } from "./errors.js";
-import { markSessionPresent } from "./sessionHint.js";
-import { getToken, runRefresh, setToken } from "./tokenStore.js";
-import { TokenSchema } from "./schemas.js";
+import { UnauthenticatedError } from "./errors.js";
+import { parseResponse, responseError, send, type HttpOptions } from "./http.js";
+import { refreshSession } from "./session.js";
+import { getToken, identityAbortError, isAbortError, isCurrentEpoch, signOutLocally, trackRequest } from "./tokenStore.js";
 
 export * from "./api/index.js";
 export { clearToken, getToken, setToken } from "./tokenStore.js";
 export { configureAuth, getAuthConfig, type AuthRuntimeConfig } from "./config.js";
+export { authUrl } from "./http.js";
 
-export type RequestOptions<T> = {
-  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
-  path: string;
-  body?: unknown;
-  form?: Record<string, string>;
-  query?: Record<string, string | number | boolean | undefined | null>;
-  headers?: Record<string, string>;
-  schema: z.ZodType<T>;
+export type RequestOptions<T> = HttpOptions<T> & {
   auth?: boolean;
   skipRefresh?: boolean;
 };
 
-export function authUrl(path: string): string {
-  const { apiBase } = getAuthConfig();
-  const origin = typeof window === "undefined" ? "http://localhost" : window.location.origin;
-  const url = new URL(`${apiBase}${path}`, origin);
-  if (!["http:", "https:"].includes(url.protocol)) {
-    throw new Error("Unsupported auth API protocol");
-  }
-  return url.toString();
+function ensureCurrent(epoch: number): void {
+  if (!isCurrentEpoch(epoch)) throw identityAbortError();
 }
 
-async function errorDetailFromResponse(response: Response): Promise<unknown> {
+async function refreshedToken(): Promise<string | null> {
   try {
-    return normalizeFastApiError(await response.clone().json());
-  } catch {
-    const detail = await response.text();
-    const contentType = response.headers.get("content-type") ?? "";
-    const normalized = detail.trim().toLowerCase();
-    if (contentType.includes("text/html") || normalized.startsWith("<!doctype html") || normalized.startsWith("<html")) {
-      return `Auth API returned HTML for ${response.status}. Check PUBLIC_AUTH_API_BASE and backend routing.`;
-    }
-    return detail;
+    return (await refreshSession()).access_token;
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    return null;
   }
 }
 
-async function refreshAccessToken(): Promise<string | null> {
-  const config = getAuthConfig();
-  const response = await fetch(authUrl(config.refreshPath), {
-    method: "POST",
-    credentials: "include",
-    headers: {
-      [config.csrfHeader]: "XMLHttpRequest"
-    }
-  });
-  if (!response.ok) return null;
-  const token = TokenSchema.parse(await response.json());
-  // A rotation the service honoured proves the cookie is still good, so a
-  // stale "no session" hint must not survive it - otherwise a tab that
-  // refreshed successfully here would still skip its bootstrap on the next
-  // page load. Only the success path: this returns `null` for *any* non-ok
-  // response, so it cannot tell a 401 from a 500 and must never record the
-  // negative. See sessionHint.ts.
-  markSessionPresent();
-  return token.access_token;
-}
-
-export async function request<T>(options: RequestOptions<T>): Promise<T> {
-  const config = getAuthConfig();
-  const url = new URL(authUrl(options.path));
-  for (const [key, value] of Object.entries(options.query ?? {})) {
-    if (value != null) url.searchParams.set(key, String(value));
-  }
-
-  const headers = new Headers({
-    [config.csrfHeader]: "XMLHttpRequest",
-    ...options.headers
-  });
-  if (options.auth) {
-    const token = getToken();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-  }
-
-  let body: BodyInit | undefined;
-  if (options.form) {
-    headers.set("Content-Type", "application/x-www-form-urlencoded");
-    body = new URLSearchParams(options.form).toString();
-  } else if (options.body !== undefined) {
-    headers.set("Content-Type", "application/json");
-    body = JSON.stringify(options.body);
-  }
-
-  const execute = () => fetch(url.toString(), {
-    method: options.method,
-    headers,
-    body,
-    credentials: "include"
-  });
-
-  let response = await execute();
+async function requestInEpoch<T>(options: RequestOptions<T>, epoch: number, signal: AbortSignal): Promise<T> {
+  let response = await send(options, options.auth ? getToken() : null, signal);
   if (response.status === 401 && !options.skipRefresh) {
-    const refreshed = await runRefresh(refreshAccessToken);
-    if (refreshed) {
-      setToken(refreshed);
-      headers.set("Authorization", `Bearer ${refreshed}`);
-      response = await execute();
-    } else {
-      setToken(null);
+    // A `401` for a request of a superseded identity says nothing about the
+    // current one: no clear, no refresh, no retry as the new identity.
+    ensureCurrent(epoch);
+    const refreshed = await refreshedToken();
+    if (!refreshed) {
+      // A refused refresh has already signed this context out (moving the
+      // epoch): the caller's answer is that sign-out, not an abort.
+      signOutLocally(epoch);
       throw new UnauthenticatedError("Session expired. Please log in again.");
     }
+    ensureCurrent(epoch);
+    response = await send(options, refreshed, signal);
   }
 
   if (!response.ok) {
-    if (response.status === 401) {
-      setToken(null);
-      throw new UnauthenticatedError();
-    }
-    throw new ApiError(response.status, await errorDetailFromResponse(response));
+    ensureCurrent(epoch);
+    if (response.status === 401) signOutLocally(epoch);
+    throw await responseError(response);
   }
 
-  if (response.status === 204) return undefined as T;
-  return options.schema.parse(await response.json());
+  const result = await parseResponse(response, options.schema);
+  ensureCurrent(epoch);
+  return result;
+}
+
+/**
+ * Send one request to `fa-auth-m8`. The token and the identity epoch are read
+ * together: when the identity changes while it is in flight (a logout, a login
+ * as someone else, another tab's transition), it is aborted and rejects with a
+ * `DOMException` named `AbortError`, the cancellation TanStack Query and hosts
+ * already ignore. Its answer is never applied to, or retried as, the new
+ * identity.
+ */
+export async function request<T>(options: RequestOptions<T>): Promise<T> {
+  const tracked = trackRequest();
+  try {
+    return await requestInEpoch(options, tracked.epoch, tracked.signal);
+  } catch (error) {
+    // This request's own sign-out moved the epoch after checking it: its
+    // `UnauthenticatedError` is the answer, not a superseded one.
+    if (!isCurrentEpoch(tracked.epoch) && !isAbortError(error) && !(error instanceof UnauthenticatedError)) {
+      throw identityAbortError();
+    }
+    throw error;
+  } finally {
+    tracked.release();
+  }
 }
