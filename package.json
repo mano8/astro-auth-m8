@@ -105,7 +105,8 @@
     "vitest": "^4.1.11"
   },
   "overrides": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "css-what": "^8.1.0"
   },
   "faAuthM8": {
     "contract": "fa-auth-m8@2.0",
